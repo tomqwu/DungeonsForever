@@ -1,0 +1,63 @@
+name: Publish DungeonsForever (English) to CurseForge
+# Runs when an English build is tagged: vX.Y.Z-en.N (upstream version X.Y.Z, English build N).
+# The tag must be on a commit that contains this workflow, i.e. on the `english` branch.
+on:
+  push:
+    tags:
+      - 'v*-en.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish (e.g. v2.2.4-en.1)
+        required: true
+        type: string
+      dry_run:
+        description: Validate the ZIP and CurseForge game version without uploading
+        type: boolean
+        default: true
+permissions:
+  contents: write
+concurrency:
+  group: curseforge-project-1842319
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The CurseForge token lives in this environment.
+    environment: curseforge
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+      DRY_RUN: ${{ inputs.dry_run || 'false' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - name: Install Lua 5.1
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1
+      - name: English client checks
+        run: python3 scripts/enus_check.py
+      - name: Ensure the GitHub release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "DungeonsForever (English) ${RELEASE_TAG#v}" \
+              --notes "English client build of DungeonsForever ${RELEASE_TAG#v}. Based on the upstream release of the same version, plus English text, fonts and layouts."
+          fi
+      - name: Upload to CurseForge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURSE_FORGE: ${{ secrets.CURSE_FORGE }}
+          CURSEFORGE_PROJECT_ID: ${{ vars.CURSEFORGE_PROJECT_ID }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python3 scripts/curseforge.py --tag "$RELEASE_TAG" --dry-run
+          else
+            python3 scripts/curseforge.py --tag "$RELEASE_TAG"
+          fi
+      - name: Attach the ZIP to the GitHub release
+        if: env.DRY_RUN != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" dist/curseforge/*.zip --repo "$GITHUB_REPOSITORY" --clobber
