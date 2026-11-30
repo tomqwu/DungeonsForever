@@ -153,7 +153,12 @@ def main():
     archive = folder / f'{NAME}-{label}.zip'
     name = build_archive(args.tag, archive)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    release = json.loads(gh('release', 'view', args.tag, '--repo', repo, '--json', 'assets,body,isDraft,url'))
+    try:
+        release = json.loads(gh('release', 'view', args.tag, '--repo', repo, '--json', 'assets,body,isDraft,url'))
+    except subprocess.CalledProcessError:
+        if not args.dry_run:
+            raise ValueError(f'GitHub release {args.tag} not found; create it before uploading') from None
+        release = {'assets': [], 'body': '', 'isDraft': False, 'url': ''}  # a dry run may precede the release
     if release['isDraft']:
         raise ValueError('Publish the GitHub release before uploading to CurseForge')
     receipt_name = f'curseforge-{args.tag}.json'
