@@ -16,6 +16,7 @@ local W = {}
 ns.MapWorldModule = W
 
 local pendingMap
+local dropDown
 
 local function inCombat()
     return type(InCombatLockdown) == "function" and InCombatLockdown() and true or false
@@ -53,7 +54,6 @@ local function setMap(id)
     pendingMap = nil
     applyMap(id)
 end
-
 
 local regen = CreateFrame("Frame")
 regen:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -414,7 +414,6 @@ local function areaOffset()
     return ox, oy
 end
 
-
 local function mapAreaSize()
     local a = area()
     if not a then return 0, 0 end
@@ -576,7 +575,61 @@ local function instStamp()
     return tostring(info.instID or "") .. "|" .. tostring(info.name or "")
 end
 
-function W.Resolve()
+local INST_PICK, INST_N = {}, 0
+
+local function instMemoGet()
+    local k = instStamp()
+    if not k then return nil end
+    return INST_PICK[k]
+end
+
+local function instMemoSet(id)
+    local k = instStamp()
+    if not (k and type(id) == "string" and id ~= "" and hasArt(id)) then return end
+    if INST_PICK[k] == id then return end
+    if INST_PICK[k] == nil then
+        INST_N = INST_N + 1
+        if INST_N > 64 then
+            INST_PICK, INST_N = {}, 1
+        end
+    end
+    INST_PICK[k] = id
+end
+
+function W.NoteInstPick(id)
+    instMemoSet(id)
+end
+
+local memoDriver = CreateFrame("Frame")
+memoDriver:RegisterEvent("PLAYER_ENTERING_WORLD")
+memoDriver:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+memoDriver:SetScript("OnEvent", function()
+    INST_PICK, INST_N = {}, 0
+end)
+
+local function coordWing(instID, bySlug)
+    if not instID then return end
+    local DNS = ns.PathLocator
+    if not (DNS and DNS.IsRunning and DNS.IsRunning()) then return end
+    local db = rawget(_G, "DungeonsForeverDB")
+    local list = (type(db) == "table" and db.mapZones) and db.mapZones[instID]
+    if type(list) ~= "table" then return end
+    local x, y, z, h, age = DNS.Get()
+    if type(x) ~= "number" or (age and age >= 2) then return end
+    local bd, bestSlug, dSelf
+    for i = 1, #list do
+        local s = list[i]
+        if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+            local dx, dy, dz = x - s.x, y - s.y, z - s.z
+            local dd = dx * dx + dy * dy + dz * dz
+            if not bd or dd < bd then bd = dd; bestSlug = s.slug end
+            if s.slug == bySlug and (not dSelf or dd < dSelf) then dSelf = dd end
+        end
+    end
+    if bestSlug and dSelf and math.sqrt(bd) < math.sqrt(dSelf) - 12 then return bestSlug end
+end
+
+local function resolveCore()
     if not enabled() then return nil end
     local IM = mapTable()
     local cur = hasArt(M.curId) and M.curId or nil
@@ -603,6 +656,8 @@ function W.Resolve()
         local row = M.INSTANCE_SUBZONE[instID]
         local sid = type(row) == "table" and row[sk] or nil
         if sid and hasArt(sid) then
+            local alt = coordWing(instID, sid)
+            if alt and hasArt(alt) then sid = alt end
             if cur == sid then return cur, "cur" end
             return sid, "sub"
         end
@@ -614,6 +669,8 @@ function W.Resolve()
             return id, "inst"
         end
     end
+    local memo = instMemoGet()
+    if memo then return memo, "memo" end
     local names = { info and info.name, zoneText() }
     for i = 1, #names do
         local nm = names[i]
@@ -638,6 +695,12 @@ function W.Resolve()
     return nil
 end
 
+function W.Resolve()
+    local id, why = resolveCore()
+    if id then instMemoSet(id) end
+    return id, why
+end
+
 local function subZoneKey()
     local s = subZoneText()
     if type(s) ~= "string" or s == "" then return nil end
@@ -646,12 +709,21 @@ end
 
 function W.SubzoneLayerFor(id)
     local tbl = M.SUBZONE_LAYER
-    if not (id and type(tbl) == "table" and type(tbl[id]) == "table") then return nil end
     local sk = subZoneKey()
-    if not sk then return nil end
-    local idx = tbl[id][sk]
-    if type(idx) ~= "number" then return nil end
-    return idx
+    if id and type(tbl) == "table" and type(tbl[id]) == "table" and sk then
+        local idx = tbl[id][sk]
+        if type(idx) == "number" then return idx end
+    end
+    if id == "city_of_dalaran" then
+        local raw = subZoneText()
+        local low = (type(raw) == "string") and raw:lower() or ""
+        if low:find("下水道", 1, true) or low:find("腹地", 1, true)
+            or low:find("underbelly", 1, true) or low:find("sewer", 1, true) then
+            return 2
+        end
+        return 1
+    end
+    return nil
 end
 
 function W.ResolveCandidates()
@@ -744,7 +816,7 @@ local function paintArt(view, id, idx, cw, ch)
         for i = 1, #lay do
             local p = lay[i]
             local t = view.tiles[p.n]
-            t:SetTexture((fixTile and fixTile[p.n]) or (path .. p.n))
+            M.SetTile(t, id, idx, path, p.n, fixTile and fixTile[p.n])
             t:SetTexCoord(p.u0, p.u1, p.v0, p.v1)
             t:ClearAllPoints()
             t:SetPoint("TOPLEFT", view.canvas, "TOPLEFT", p.x, -p.y)
@@ -834,92 +906,114 @@ local function paintSegWorld(view, si, on)
     end
 end
 
+local function routeJobKey(view)
+    return "dfRoute:" .. tostring(view)
+end
+
+local function cancelRouteJob(view)
+    if view and ns.PaintJob then ns.PaintJob.Cancel(routeJobKey(view)) end
+end
+
 local function syncRoute(view, id, floor, cw, ch)
-    local used = view.routeUsed or 0
-    local n = 0
+    if ns.PaintJob then ns.PaintJob.Cancel(routeJobKey(view)) end
     local hv = M.NewSegHover(view.route, function(si, on) paintSegWorld(view, si, on) end)
     if hv.seg then hv:Set(nil) end
     view.routeUsed = 0
-    if id and floor and M.RouteOn(id) and not M.routeOff then
-        local segs = ns.DungeonRoute and ns.DungeonRoute[id] and ns.DungeonRoute[id][floor]
-        if type(segs) == "table" and #segs > 0 then
-            local arr, total, dsh = {}, 0, {}
-            for si = 1, #segs do
-                if M.routeHidden[M.RouteSegKey(id, floor, si)] then
-                    arr[si] = nil
-                else
-                    local src = segs[si].pts
-                    local dst = {}
-                    for i = 1, #src do
-                        dst[i] = { (src[i][1] / 100) * cw, (src[i][2] / 100) * ch }
-                    end
-                    dst = smoothPts(dst)
-                    for i = 2, #dst do
-                        total = total + math.sqrt((dst[i][1] - dst[i - 1][1]) ^ 2
-                            + (dst[i][2] - dst[i - 1][2]) ^ 2)
-                    end
-                    arr[si] = dst
-                    if segs[si].dash then dsh[si] = true end
-                end
-            end
-            local step = M.ROUTE_STEP
-            local cap = MAX_ROUTE * 0.95
-            if total > 0 and total / step > cap then
-                step = total / cap
-            end
-            local acc = 0
-            local full = false
-            for si = 1, #segs do
-                if full then break end
-                local pts = arr[si]
-                if pts then
-                    local dash = dsh[si]
-                    local period = M.ROUTE_DASH_ON + M.ROUTE_DASH_OFF
-                    local sd = 0
-                    for i = 2, #pts do
-                        if full then break end
-                        local a, b = pts[i - 1], pts[i]
-                        local dx, dy = b[1] - a[1], b[2] - a[2]
-                        local d = math.sqrt(dx * dx + dy * dy)
-                        if d > 0.01 then
-                            local k = math.max(1, math.ceil(d / step))
-                            local du = d / k
-                            for j = 1, k do
-                                if n >= MAX_ROUTE then
-                                    full = true
-                                    break
-                                end
-                                local u = (j - 0.5) / k
-                                local ds = sd + du * (j - 0.5)
-                                if (not dash) or (ds % (M.ROUTE_DASH_ON + M.ROUTE_DASH_OFF) < M.ROUTE_DASH_ON) then
-                                    n = n + 1
-                                    local t = (total > 0) and ((acc + d * u) / total) or 0
-                                    local cr, cg, cb = M.RouteColor(t)
-                                    routeDot(view, a[1] + dx * u, a[2] + dy * u, cr, cg, cb, si)
-                                end
-                            end
-                            sd = sd + d
+    local canYield = ns.PaintJob and true or false
+    local body = function()
+        local n = 0
+        if id and floor and M.RouteOn(id) and not M.routeOff then
+            local segs = ns.DungeonRoute and ns.DungeonRoute[id] and ns.DungeonRoute[id][floor]
+            if type(segs) == "table" and #segs > 0 then
+                local arr, total, dsh = {}, 0, {}
+                for si = 1, #segs do
+                    if M.routeHidden[M.RouteSegKey(id, floor, si)] then
+                        arr[si] = nil
+                    else
+                        local src = segs[si].pts
+                        local dst = {}
+                        for i = 1, #src do
+                            dst[i] = { (src[i][1] / 100) * cw, (src[i][2] / 100) * ch }
                         end
-                        acc = acc + d
+                        dst = smoothPts(dst)
+                        for i = 2, #dst do
+                            total = total + math.sqrt((dst[i][1] - dst[i - 1][1]) ^ 2
+                                + (dst[i][2] - dst[i - 1][2]) ^ 2)
+                        end
+                        arr[si] = dst
+                        if segs[si].dash then dsh[si] = true end
                     end
                 end
+                local step = M.ROUTE_STEP
+                local cap = MAX_ROUTE * 0.95
+                if total > 0 and total / step > cap then
+                    step = total / cap
+                end
+                local acc = 0
+                local full = false
+                local batch = 0
+                for si = 1, #segs do
+                    if full then break end
+                    local pts = arr[si]
+                    if pts then
+                        local dash = dsh[si]
+                        local period = M.ROUTE_DASH_ON + M.ROUTE_DASH_OFF
+                        local sd = 0
+                        for i = 2, #pts do
+                            if full then break end
+                            local a, b = pts[i - 1], pts[i]
+                            local dx, dy = b[1] - a[1], b[2] - a[2]
+                            local d = math.sqrt(dx * dx + dy * dy)
+                            if d > 0.01 then
+                                local k = math.max(1, math.ceil(d / step))
+                                local du = d / k
+                                for j = 1, k do
+                                    if n >= MAX_ROUTE then
+                                        full = true
+                                        break
+                                    end
+                                    local u = (j - 0.5) / k
+                                    local ds = sd + du * (j - 0.5)
+                                    if (not dash) or (ds % (M.ROUTE_DASH_ON + M.ROUTE_DASH_OFF) < M.ROUTE_DASH_ON) then
+                                        n = n + 1
+                                        local t = (total > 0) and ((acc + d * u) / total) or 0
+                                        local cr, cg, cb = M.RouteColor(t)
+                                        routeDot(view, a[1] + dx * u, a[2] + dy * u, cr, cg, cb, si)
+                                        batch = batch + 1
+                                        if canYield and batch >= 64 then
+                                            batch = 0
+                                            coroutine.yield()
+                                        end
+                                    end
+                                end
+                                sd = sd + d
+                            end
+                            acc = acc + d
+                        end
+                    end
+                end
+                hv:Build(view.route, arr, #segs)
             end
-            hv:Build(view.route, arr, #segs)
         end
-    end
-    if n == 0 then hv:HideAll() end
-    for i = n + 1, used do
-        local e = view.routePool[i]
-        if e then
-            e.o:Hide()
-            e.c:Hide()
+        if n == 0 then hv:HideAll() end
+        for i = n + 1, #view.routePool do
+            local e = view.routePool[i]
+            if e then
+                e.o:Hide()
+                e.c:Hide()
+            end
         end
+        local rsegs = id and floor and ns.DungeonRoute and ns.DungeonRoute[id] and ns.DungeonRoute[id][floor]
+        local nb = M.SyncNoBadges(view.route, "world", cw, ch, M.SegNoItems(id, floor, rsegs, cw, ch, function(i)
+            return M.routeOff or M.routeHidden[M.RouteSegKey(id, floor, i)]
+        end), view.__uiK)
+        view.route:SetShown(n > 0 or (nb or 0) > 0)
     end
-    local rsegs = id and floor and ns.DungeonRoute and ns.DungeonRoute[id] and ns.DungeonRoute[id][floor]
-    local nb = M.SyncNoBadges(view.route, "world", cw, ch, M.SegNoItems(id, floor, rsegs, cw, ch, function(i)
-        return M.routeOff or M.routeHidden[M.RouteSegKey(id, floor, i)]
-    end), view.__uiK)
-    view.route:SetShown(n > 0 or (nb or 0) > 0)
+    if canYield then
+        ns.PaintJob.Run(routeJobKey(view), body, nil, 4)
+    else
+        body()
+    end
 end
 
 local function pinList(id, floor)
@@ -988,8 +1082,10 @@ local function syncPins(view, id, floor, cw, ch)
             local kind = p.kind or "boss"
             local ps = M.PinScale() * (view.__uiK or 1)
             local dim = (kind == "boss") and M.RareBoss(id, p.en) or false
-            bt:SetAlpha(dim and 0.5 or 1)
-            bt.nm:SetAlpha(dim and 0.5 or 1)
+            local killed = (kind == "boss") and M.BossKilled and M.BossKilled(id, p.en) or false
+            local pa = dim and 0.5 or 1
+            bt:SetAlpha(pa)
+            bt.nm:SetAlpha(pa)
             local skip
             n = i
             bt.__kind, bt.__p = kind, p
@@ -1089,8 +1185,15 @@ local function syncPins(view, id, floor, cw, ch)
                 bt.dot:Hide()
                 bt.__av:Show()
                 local isSel = (M.detailEn == p.en) or false
-                M.PaintBossPin(bt.__av, M.BossPinDisplay(id, p.en), cr, cg, cb,
-                    (isSel and M.PIN_SIZE or M.PIN_MIN) * ps)
+                local asz = (isSel and M.PIN_SIZE or M.PIN_MIN) * ps
+                M.PaintBossPin(bt.__av, M.BossPinDisplay(id, p.en), cr, cg, cb, asz)
+                if M.PaintBossDim then
+                    local a = (killed and not dim) and (M.DEAD_ALPHA or 0.45) or 1
+                    M.PaintBossDim(bt.__av, a)
+                end
+                if M.PaintBossDead then
+                    M.PaintBossDead(bt.__av, killed, asz, view.__mini)
+                end
             end
             local sel = (kind == "boss") and (M.detailEn == p.en) or false
             if kind == "boss" and not sel then nm = "" end
@@ -1158,6 +1261,7 @@ local function syncPins(view, id, floor, cw, ch)
     end
     M.RefreshPulse(view)
     M.ResolvePendingArrive(view)
+    if ns.MapPlayer then ns.MapPlayer.Set(view, id, floor) end
 end
 
 local function syncBar(view, id, layers, idx)
@@ -1215,7 +1319,7 @@ local function syncButtons(view, id)
     pb:SetShown(any and true or false)
     local rsb = view.routeSetBtn
     if rsb then
-        rsb:SetShown(M.HasRoute(id) and true or false)
+        rsb:SetShown(false)
     end
 end
 
@@ -1360,6 +1464,184 @@ local function syncOpenWinBtn()
     end
     if not bt:IsShown() then bt:Show() end
 end
+
+local PINLOGO_TEX = M.LOGO_TEX or "Interface\\AddOns\\DungeonsForever\\Media\\Brand\\DungeonsForever.blp"
+local PINLOGO_SLOT = 32
+local PINLOGO_X = 3
+local pinLogoCands = {}
+
+local function pinLogoOn()
+    if M.PinsHidden then return not M.PinsHidden() end
+    local s = DungeonsForeverDB and DungeonsForeverDB.dungeon
+    if type(s) ~= "table" then return true end
+    return s.mapPinsHidden ~= true
+end
+
+local function pinLogoHost()
+    local wmf = WorldMapFrame
+    if not wmf then return nil end
+    if wmf.GetCanvasContainer then
+        local ok, h = pcall(wmf.GetCanvasContainer, wmf)
+        if ok and h then return h end
+    end
+    return wmf
+end
+
+local function pinLogoFrames()
+    local n = 0
+    local wmf = WorldMapFrame
+    local ov = wmf and wmf.overlayFrames
+    if ov then
+        for i = 1, #ov do
+            local f = ov[i]
+            if f and f ~= W.pinLogo then
+                n = n + 1
+                pinLogoCands[n] = f
+            end
+        end
+    end
+    local Q = _G.Questie
+    local qb = Q and Q.WorldMap and Q.WorldMap.Button
+    if qb and qb ~= W.pinLogo then
+        n = n + 1
+        pinLogoCands[n] = qb
+    end
+    local okL, lib = pcall(function()
+        return LibStub and LibStub("Krowi_WorldMapButtons-1.4", true)
+    end)
+    local lbt = (okL and type(lib) == "table") and lib.Buttons or nil
+    if lbt then
+        for i = 1, #lbt do
+            local f = lbt[i]
+            if f and f ~= W.pinLogo then
+                n = n + 1
+                pinLogoCands[n] = f
+            end
+        end
+    end
+    return n
+end
+
+local function pinLogoDrop(host)
+    local top, left = host:GetTop(), host:GetLeft()
+    if not (top and left) then return PINLOGO_SLOT end
+    local drop = 0
+    local n = pinLogoFrames()
+    for i = 1, n do
+        local f = pinLogoCands[i]
+        if f and f.IsShown and f:IsShown() then
+            local l, t = f:GetLeft(), f:GetTop()
+            if l and t then
+                local dx, dy = l - left, top - t
+                if dx >= -6 and dx <= 10 and dy >= -8 and dy <= 240 and dy > drop then
+                    drop = dy
+                end
+            end
+        end
+    end
+    return drop + PINLOGO_SLOT
+end
+
+local function pinLogoArt(bt)
+    local on = pinLogoOn()
+    bt.__on = on
+    if on then
+        bt.icon:SetDesaturated(false)
+        bt.icon:SetVertexColor(1, 1, 1, 1)
+        if bt.dim:IsShown() then bt.dim:Hide() end
+    else
+        bt.icon:SetDesaturated(true)
+        bt.icon:SetVertexColor(0.55, 0.55, 0.55, 1)
+        if not bt.dim:IsShown() then bt.dim:Show() end
+    end
+end
+
+local syncPinLogo
+
+local function pinLogoSet(on)
+    if M.SetPinsHidden then
+        pcall(M.SetPinsHidden, not on)
+    else
+        local db = DungeonsForeverDB
+        if type(db) ~= "table" then return end
+        db.dungeon = db.dungeon or {}
+        db.dungeon.mapPinsHidden = not on
+        if M.SyncPins then pcall(M.SyncPins, M) end
+        if M.SyncWorldQuestPins then pcall(M.SyncWorldQuestPins) end
+    end
+    if syncPinLogo then syncPinLogo() end
+end
+
+local function ensurePinLogo()
+    if W.pinLogo or not WorldMapFrame then return W.pinLogo end
+    local host = pinLogoHost()
+    local bt = CreateFrame("Button", "DungeonsForeverMapPinLogo", WorldMapFrame)
+    bt:SetSize(PINLOGO_SLOT, PINLOGO_SLOT)
+    bt:SetFrameStrata("HIGH")
+    local hl = (host and host.GetFrameLevel and host:GetFrameLevel()) or 0
+    bt:SetFrameLevel(hl + 20)
+    bt.bg = bt:CreateTexture(nil, "BACKGROUND", nil, -1)
+    bt.bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    bt.bg:SetSize(25, 25)
+    bt.bg:SetPoint("TOPLEFT", 2, -4)
+    bt.icon = bt:CreateTexture(nil, "ARTWORK")
+    bt.icon:SetTexture(PINLOGO_TEX)
+    bt.icon:SetSize(22, 22)
+    bt.icon:SetPoint("TOPLEFT", 6, -5)
+    bt.dim = bt:CreateTexture(nil, "OVERLAY")
+    bt.dim:SetColorTexture(0, 0, 0, 0.4)
+    bt.dim:SetPoint("TOPLEFT", bt.icon, "TOPLEFT")
+    bt.dim:SetPoint("BOTTOMRIGHT", bt.icon, "BOTTOMRIGHT")
+    bt.dim:Hide()
+    bt.ring = bt:CreateTexture(nil, "OVERLAY", nil, 1)
+    bt.ring:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    bt.ring:SetSize(54, 54)
+    bt.ring:SetPoint("TOPLEFT")
+    bt:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight", "ADD")
+    bt:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    bt:SetScript("OnEnter", function(self)
+        GameTooltip:ClearLines()
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("|T" .. PINLOGO_TEX .. ":18|t " .. L["无限副本手册"], 1, 0.82, 0, true)
+        GameTooltip:AddLine(L[pinLogoOn() and "左键：隐藏地图图例" or "左键：显示地图图例"], 0.75, 0.75, 0.75, true)
+        local lay = (ns.MapModule and ns.MapModule.PinsLayer and ns.MapModule.PinsLayer()) or "above"
+        GameTooltip:AddLine(L["右键：切换图例层级（当前：%s）"]:format(L[lay == "above" and "Questie 之上" or "Questie 之下"]), 0.75, 0.75, 0.75, true)
+        GameTooltip:Show()
+    end)
+    bt:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    bt:SetScript("OnClick", function(_, button)
+        if button == "RightButton" then
+            if ns.MapModule and ns.MapModule.TogglePinsLayer then pcall(ns.MapModule.TogglePinsLayer) end
+            syncPinLogo()
+            return
+        end
+        pinLogoSet(not pinLogoOn())
+    end)
+    W.pinLogo = bt
+    pinLogoArt(bt)
+    return bt
+end
+
+syncPinLogo = function()
+    local bt = ensurePinLogo()
+    if not bt then return end
+    if not enabled() or W.Active() then
+        if bt:IsShown() then bt:Hide() end
+        return
+    end
+    local host = pinLogoHost()
+    if not host then return end
+    local drop = pinLogoDrop(host)
+    if bt.__drop ~= drop then
+        bt.__drop = drop
+        bt:ClearAllPoints()
+        bt:SetPoint("TOPLEFT", host, "TOPLEFT", PINLOGO_X, -drop)
+    end
+    if bt.__on ~= pinLogoOn() then pinLogoArt(bt) end
+    if not bt:IsShown() then bt:Show() end
+end
+
+W.SyncPinLogo = syncPinLogo
 
 local CRUMB_X = 0
 local CRUMB_PAD = 60
@@ -1932,6 +2214,7 @@ end
 function W.Hide()
     local view = W.view
     if not view then return end
+    cancelRouteJob(view)
     if ns.MapZoom then ns.MapZoom.Reset() end
     if view.routeBtn then view.routeBtn:Hide() end
     if view.pinBtn then view.pinBtn:Hide() end
@@ -2156,14 +2439,6 @@ function W.EntriesIn(mapID)
     return out
 end
 
-local dropDown
-
-local DROP_COL = {
-    rec = { 1, 0.82, 0 },
-    now = { 0.74, 0.80, 0.90 },
-    up = { 0.74, 0.72, 0.68 },
-}
-
 local function dropHex(c)
     return string.format("%02x%02x%02x",
         math.floor(c[1] * 255 + 0.5),
@@ -2174,11 +2449,14 @@ end
 local function dropName(d)
     local full = detailOf(d.id) or d
     local dg = ns.DungeonDG
-    local lv = (type(UnitLevel) == "function") and (UnitLevel("player") or 0) or 0
-    local g = (dg and dg.GroupOf and full.levelMin) and dg.GroupOf(full, lv) or nil
-    local c = g and DROP_COL[g]
-    if not (c and d.name) then return d.name end
-    return "|cff" .. dropHex(c) .. d.name .. "|r"
+    if d.name and dg and dg.DiffColor and full then
+        local lv = (type(UnitLevel) == "function") and (UnitLevel("player") or 0) or 0
+        local r, g, b = dg.DiffColor(full, lv)
+        if r then
+            return "|cff" .. dropHex({ r, g, b }) .. d.name .. "|r"
+        end
+    end
+    return d.name
 end
 
 local function dropdownInit(_, level)
@@ -2706,6 +2984,7 @@ function Provider:RefreshAllData()
         if ok2 and type(lv) == "number" then level = lv end
     end
     level = math.max(level, ArtTopLevel())
+    if ns.MapPinLevel then level = ns.MapPinLevel(level) end
     local n = math.min(#groups, PIN_ENTRY_MAX)
     for i = 1, n do
         local g = groups[i]
@@ -2748,6 +3027,13 @@ local epSig
 local function driveEntryPins()
     if not (entryProvider and WorldMapFrame) then return end
     if inCombat() then return end
+    if M.PinsHidden and M.PinsHidden() then
+        if epSig ~= "hidden" then
+            epSig = "hidden"
+            entryProvider:RemoveAllData()
+        end
+        return
+    end
     local map = CurMap(nil)
     if not (map and map.GetCanvas) then return end
     local lm = _G.WorldMapFrame
@@ -2765,6 +3051,7 @@ local function driveEntryPins()
     local sig = table.concat({
         tostring(mapID), tostring(cs), tostring(cw), tostring(ch),
         W.Active() and "1" or "0", tostring(ArtTopLevel()),
+        tostring(ns.MapModule and ns.MapModule.PinsLayer and ns.MapModule.PinsLayer() or "above"),
     }, "|")
     if sig == epSig then return end
     epSig = sig
@@ -2773,6 +3060,10 @@ local function driveEntryPins()
 end
 
 W.RefreshPins = driveEntryPins
+W.ResetPins = function()
+    epSig = nil
+    pcall(driveEntryPins)
+end
 
 local leaSupAt = 0
 
@@ -2920,16 +3211,34 @@ local function buildPinPool(view)
                 end
                 return
             end
+            local v = self.__dfView or W.view
+            local MWm = ns.MapWindowModule
+            local hosted = (v and (v.__mapWin or v.__mini) and MWm) and true or false
+            if hosted and MWm.curId == M.curId and MWm.curLayer then
+                M.curLayer = MWm.curLayer
+            end
             W.arrive = nil
             if p and (kind == "prev" or kind == "next" or (kind == "entrance" and p.to)) then
                 W.arrive = { from = M.CurFloorNum(), kind = kind, tox = p.tox, toy = p.toy }
             end
             local was = M.curLayer
             M.PinOnClick(self, true)
-            W.Sync()
+            if hosted then
+                if M.curLayer ~= was then
+                    MWm.curLayer = M.curLayer
+                    MWm.subFollow = false
+                end
+                if v.__mini and MWm.MiniSync then
+                    MWm.MiniSync(true)
+                elseif MWm.Sync then
+                    MWm.Sync()
+                end
+            else
+                W.Sync()
+            end
             local a = W.arrive
             if a and a.from and M.curLayer ~= was then
-                M.ArriveAt(a.from, a.kind, a.tox, a.toy, self.__dfView or W.view)
+                M.ArriveAt(a.from, a.kind, a.tox, a.toy, v)
             end
         end)
         bt:SetScript("OnEnter", function(self)
@@ -3132,7 +3441,6 @@ function W.Build()
     taskBtn:Hide()
     view.taskBtn = taskBtn
 
-
     local btns = {}
     for i = 1, M.MAX_LAYERS do
         local bt = makeBtn(panel, "", FLOOR_MIN_W, FLOOR_H, 12)
@@ -3189,6 +3497,7 @@ end
 local function tick_()
     if not (WorldMapFrame and WorldMapFrame:IsShown()) then return end
     syncOpenWinBtn()
+    syncPinLogo()
     leaSuppressPins()
     driveEntryPins()
     if not W.Active() then syncAreaBtn() end
@@ -3279,6 +3588,264 @@ local function tryHook()
     W.Hook()
 end
 
+local MP = {}
+ns.MapPlayer = MP
+MP.views = {}
+
+local function treeShown(f)
+    local guard = 0
+    while f and guard < 32 do
+        guard = guard + 1
+        if not f:IsShown() then return false end
+        f = f:GetParent()
+    end
+    return true
+end
+
+local function isSecret(v)
+    return type(_G.issecretvalue) == "function" and _G.issecretvalue(v) or false
+end
+
+local function chainHas(top, node)
+    local guard = 0
+    while type(node) == "number" and node > 0 and guard < 16 do
+        guard = guard + 1
+        if node == top then return true end
+        local ok, info = pcall(C_Map.GetMapInfo, node)
+        if not ok or type(info) ~= "table" then return false end
+        node = info.parentMapID
+    end
+    return false
+end
+
+local function project(m, x, y, disp)
+    if m == disp then return x, y end
+    if not (C_Map and C_Map.GetMapRectOnMap and C_Map.GetMapInfo) then return end
+    if not (chainHas(disp, m) or chainHas(m, disp)) then return end
+    local ok, l, r, t, b = pcall(C_Map.GetMapRectOnMap, m, disp)
+    if not ok or type(l) ~= "number" or type(r) ~= "number" or r == l then return end
+    if type(t) ~= "number" or type(b) ~= "number" then return end
+    return l + x * (r - l), t + y * (b - t)
+end
+
+local function playerMapPos()
+    if not (C_Map and C_Map.GetBestMapForUnit and C_Map.GetPlayerMapPosition) then return end
+    local okM, m = pcall(C_Map.GetBestMapForUnit, "player")
+    if not okM or type(m) ~= "number" or m <= 0 or isSecret(m) then return end
+    local okP, p = pcall(C_Map.GetPlayerMapPosition, m, "player")
+    if not okP or type(p) ~= "table" then return end
+    local x, y = p.x, p.y
+    if (type(x) ~= "number" or type(y) ~= "number") and p.GetXY then
+        local okXY, gx, gy = pcall(p.GetXY, p)
+        if okXY then x, y = gx, gy end
+    end
+    if type(x) ~= "number" or type(y) ~= "number" then return end
+    if isSecret(x) or isSecret(y) then return end
+    if x == 0 and y == 0 then return end
+    return m, x, y
+end
+
+local SIZE_STEPS = { 16, 20, 26, 34, 44 }
+function MP.Size()
+    local db = DungeonsForeverDB
+    local v = (type(db) == "table") and tonumber(db.mapLocSize) or nil
+    if not v or v < 8 then v = 26 end
+    return v
+end
+function MP.CycleSize()
+    local db = DungeonsForeverDB
+    if type(db) ~= "table" then return MP.Size() end
+    local cur = MP.Size()
+    local nxt = SIZE_STEPS[1]
+    for i = 1, #SIZE_STEPS do
+        if SIZE_STEPS[i] == cur then nxt = SIZE_STEPS[i % #SIZE_STEPS + 1]; break end
+    end
+    if nxt == 26 then db.mapLocSize = nil else db.mapLocSize = nxt end
+    return nxt
+end
+
+local function markerCanvasSize(f, view)
+    local sz = MP.Size()
+    local eff = (f and f.GetEffectiveScale and f:GetEffectiveScale()) or 1
+    local ref = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+    if type(eff) ~= "number" or eff <= 0 then eff = 1 end
+    if type(ref) ~= "number" or ref <= 0 then ref = 1 end
+    sz = sz * ref / eff
+    local MWm = ns.MapWindowModule
+    if view and MWm and MWm.IsMiniView and MWm.IsMiniView(view) then sz = sz * 0.7 end
+    return sz
+end
+
+local function markerFor(view)
+    if view.__mpMark then return view.__mpMark end
+    local canvas = view.canvas
+    if not canvas then return end
+    local f = CreateFrame("Frame", nil, canvas)
+    local s0 = markerCanvasSize(f, view)
+    f:SetSize(s0, s0)
+    f:SetFrameLevel((canvas:GetFrameLevel() or 1) + 20)
+    local cr, cg, cb = 0.25, 1, 0.4
+    do
+        local ok, cname, cfile = pcall(UnitClass, "player")
+        local classFile = ok and cfile or nil
+        local cc
+        if classFile and C_ClassColor and C_ClassColor.GetClassColor then
+            local okc, v = pcall(C_ClassColor.GetClassColor, classFile)
+            if okc then cc = v end
+        end
+        if not cc and classFile then
+            local RCC = rawget(_G, "RAID_CLASS_COLORS")
+            if RCC then cc = RCC[classFile] end
+        end
+        if cc and type(cc.r) == "number" then cr, cg, cb = cc.r, cc.g, cc.b end
+    end
+    local glow = f:CreateTexture(nil, "BACKGROUND")
+    glow:SetTexture(M.PIN_GLOW_TEX)
+    glow:SetBlendMode("ADD")
+    glow:SetVertexColor(cr, cg, cb)
+    glow:SetAlpha(0.35)
+    glow:SetAllPoints()
+    f.glow = glow
+    local ring = f:CreateTexture(nil, "OVERLAY")
+    ring:SetTexture("Interface\\AddOns\\DungeonsForever\\Media\\Common\\CheckDisc")
+    ring:SetBlendMode("BLEND")
+    ring:SetVertexColor(0.02, 0.02, 0.03)
+    ring:SetAllPoints()
+    f.ring = ring
+    local dot = f:CreateTexture(nil, "OVERLAY", nil, 1)
+    dot:SetTexture("Interface\\AddOns\\DungeonsForever\\Media\\Common\\CheckDisc")
+    dot:SetSize(s0 * 0.74, s0 * 0.74)
+    dot:SetPoint("CENTER")
+    dot:SetVertexColor(cr, cg, cb)
+    f.dot = dot
+    f:Hide()
+    view.__mpMark = f
+    return f
+end
+
+function MP.Attach(view)
+    if not (view and view.canvas) then return end
+    if view.__mpMark then return end
+    markerFor(view)
+    MP.views[view] = true
+    if not MP.driver then
+        local d = CreateFrame("Frame", nil, UIParent)
+        d:SetSize(1, 1)
+        d:SetScript("OnUpdate", function(_, dt)
+            MP.acc = (MP.acc or 0) + (dt or 0)
+            if MP.acc < 0.1 then return end
+            MP.acc = 0
+            for v in pairs(MP.views) do pcall(MP.Sync, v) end
+            local MC = ns.MapCalib
+            if MC and MC.Keep then
+                local av = MP.ActiveView()
+                local keep = false
+                if MC.__calibOn then
+                    keep = true
+                elseif av and (not MC.InInstance or MC.InInstance())
+                    and (not MC.LocationEnabled or MC.LocationEnabled()) then
+                    local cal = MC.Get(av.__mpId, av.__mpFloor)
+                    if cal then
+                        keep = true
+                    else
+                        local ii = instanceInfo()
+                        if ii and ii.instID == 429 then keep = true end
+                    end
+                end
+                pcall(MC.Keep, keep)
+            end
+        end)
+        d:Show()
+        MP.driver = d
+    end
+end
+
+function MP.ActiveView()
+    for v in pairs(MP.views) do
+        if v.__mpMark and v.canvas and v.__mpId and treeShown(v) and treeShown(v.canvas) then
+            return v
+        end
+    end
+end
+
+function MP.Set(view, id, floor)
+    if not view then return end
+    view.__mpId, view.__mpFloor = id, floor
+    if not view.__mpMark then MP.Attach(view) end
+    pcall(MP.Sync, view)
+end
+
+function MP.Sync(view)
+    local f = view.__mpMark
+    if not f then return end
+    local MM = ns.MapModule
+    if MM and MM.hideSelf then
+        f:Hide()
+        return
+    end
+    local sz = markerCanvasSize(f, view)
+    if math.abs((f:GetWidth() or 0) - sz) > 0.5 then
+        f:SetSize(sz, sz)
+        if f.dot then f.dot:SetSize(sz * 0.74, sz * 0.74) end
+    end
+    local canvas = view.canvas
+    if not (canvas and treeShown(view) and treeShown(canvas)) then
+        f:Hide()
+        return
+    end
+    local id = view.__mpId
+    if not id then
+        f:Hide()
+        return
+    end
+    local cw, ch = canvas:GetWidth() or 0, canvas:GetHeight() or 0
+    if cw <= 0 or ch <= 0 then
+        f:Hide()
+        return
+    end
+    local px, py
+    local MC = ns.MapCalib
+    if MC then
+        local aff = MC.Get(id, view.__mpFloor)
+        if aff then
+            local cur = MC.CurrentSlug and MC.CurrentSlug()
+            if (not cur) or cur == id then
+                local wx, wy = MC.World()
+                if wx then px, py = MC.Apply(aff, wx, wy) end
+            end
+        end
+    end
+    if not px and type(id) == "number" then
+        local m, x, y = playerMapPos()
+        if m then px, py = project(m, x, y, id) end
+    end
+    local nowT = GetTime()
+    if px then
+        if view.__mpSmId == id and view.__mpSmFloor == view.__mpFloor and view.__mpSx then
+            local dx, dy = px - view.__mpSx, py - view.__mpSy
+            if math.abs(dx) + math.abs(dy) < 0.25 then
+                if math.abs(dx) + math.abs(dy) < 0.002 then
+                    px, py = view.__mpSx, view.__mpSy
+                else
+                    px, py = view.__mpSx + dx * 0.4, view.__mpSy + dy * 0.4
+                end
+            end
+        end
+        view.__mpSmId, view.__mpSmFloor, view.__mpSx, view.__mpSy = id, view.__mpFloor, px, py
+        view.__mpHoldT, view.__mpHoldX, view.__mpHoldY = nowT, px, py
+        view.__mpHoldId, view.__mpHoldFloor = id, view.__mpFloor
+    elseif view.__mpHoldX and view.__mpHoldT and view.__mpHoldId == id and view.__mpHoldFloor == view.__mpFloor and (nowT - view.__mpHoldT) <= 1.5 then
+        px, py = view.__mpHoldX, view.__mpHoldY
+    end
+    if not px or px < -0.02 or px > 1.02 or py < -0.02 or py > 1.02 then
+        f:Hide()
+        return
+    end
+    f:ClearAllPoints()
+    f:SetPoint("CENTER", canvas, "TOPLEFT", px * cw, -py * ch)
+    f:Show()
+end
+
 W.Render = {
     hasArt = hasArt,
     detailOf = detailOf,
@@ -3288,6 +3855,7 @@ W.Render = {
     paintArt = paintArt,
     paintArea = paintArea,
     syncRoute = syncRoute,
+    cancelRoute = cancelRouteJob,
     syncPins = syncPins,
     syncBar = syncBar,
     syncButtons = syncButtons,

@@ -5,6 +5,12 @@ local L = ns.L
 local TL = {}
 ns.TipLines = TL
 
+local function IsSecret(v)
+    if type(issecretvalue) ~= "function" then return false end
+    local ok, s = pcall(issecretvalue, v)
+    return (ok and s) and true or false
+end
+
 local C_SRC = { 1, 0.82, 0 }
 local C_WISH = { 1, 0.82, 0.4 }
 local C_BIS = { 0.47, 0.75, 0.45 }
@@ -16,10 +22,11 @@ local LOGO = "|TInterface\\AddOns\\DungeonsForever\\Media\\Brand\\DungeonsForeve
 local LOGO_GAP = "|TInterface\\AddOns\\DungeonsForever\\Media\\Brand\\DF_Blank.tga:16:16:0:0:32:32:0:32:0:32|t "
 
 local TIP_VER = 1
-local TIP_KEYS = { "src", "bis", "bisScore", "wish", "quest", "ilvl", "need", "price", "matPrice" }
+local TIP_KEYS = { "src", "bis", "bisScore", "wish", "quest", "ilvl", "need", "price", "matPrice", "prodPrice", "prodOwnOnly", "vendorRec", "disenchant" }
 local TIP_DEF = {
     src = true, bis = false, bisScore = true, wish = false,
     quest = false, ilvl = true, need = true, price = true, matPrice = true,
+    prodPrice = false, prodOwnOnly = true, vendorRec = true, disenchant = false,
 }
 
 local function Cfg()
@@ -42,6 +49,10 @@ local function Cfg()
     t.writNeed = nil
     for _, k in ipairs(TIP_KEYS) do
         if t[k] == nil then t[k] = TIP_DEF[k] end
+    end
+    if t.prodPriceDefault ~= 2 then
+        t.prodPriceDefault = 2
+        t.prodPrice = false
     end
     if t.global == nil then t.global = true end
     return t
@@ -90,20 +101,25 @@ local function BuildSrc()
     return srcIdx
 end
 
+local function getProfAPI()
+    if type(ns.EnsureProfAPI) == "function" then return ns.EnsureProfAPI() end
+    return type(ns.ProfAPI) == "table" and ns.ProfAPI or nil
+end
+
 local craftIdx
-local craftDone = false
+local craftApiRef
 local function BuildCraft()
-    if craftDone then return craftIdx end
-    craftDone = true
     if not ns.IsForever then return nil end
-    local pro = ns.ProfData and ns.ProfData.pro
-    if type(pro) ~= "table" or type(ns.ProfCraftSlugOf) ~= "function" then return nil end
+    local api = getProfAPI()
+    if not api or type(api.CraftProfessionOf) ~= "function" then return nil end
+    if craftIdx and craftApiRef == api then return craftIdx end
+    craftApiRef = api
     craftIdx = setmetatable({}, {
         __index = function(t, id)
-            local slug = ns.ProfCraftSlugOf(id)
+            local slug = api.CraftProfessionOf(id)
             if not slug then return nil end
-            local pd = pro[slug]
-            local nm = type(pd) == "table" and pd.name or nil
+            local info = type(api.ProfessionInfo) == "function" and api.ProfessionInfo(slug) or nil
+            local nm = type(info) == "table" and info.name or nil
             if not nm then return nil end
             rawset(t, id, nm)
             return nm
@@ -121,6 +137,28 @@ local function GearSrcQ()
     return type(gq) == "table" and gq or nil
 end
 
+local qrewIdx
+local function QRewIdx()
+    if qrewIdx then return qrewIdx end
+    qrewIdx = {}
+    local RW = ns.QuestRewards
+    if type(RW) == "table" then
+        for qid, t in pairs(RW) do
+            if type(t) == "table" then
+                for i = 2, #t do
+                    local it = tonumber(t[i])
+                    if it and it > 0 then
+                        local e = qrewIdx[it]
+                        if not e then e = {} qrewIdx[it] = e end
+                        if e[#e] ~= qid then e[#e + 1] = qid end
+                    end
+                end
+            end
+        end
+    end
+    return qrewIdx
+end
+
 local function QuestQids(id)
     local ids = {}
     local gq = GearSrcQ()
@@ -134,6 +172,10 @@ local function QuestQids(id)
         for _, qid in ipairs(v) do
             if type(qid) == "number" then ids[#ids + 1] = qid end
         end
+    end
+    local r = QRewIdx()[id]
+    if type(r) == "table" then
+        for _, qid in ipairs(r) do ids[#ids + 1] = qid end
     end
     return ids
 end
@@ -154,6 +196,9 @@ local function QuestOf(id)
     if #ids == 0 then return nil end
     table.sort(ids)
     local DG = ns.DungeonModule
+    if DG and DG.AskQuestData then
+        for _, qid in ipairs(ids) do pcall(DG.AskQuestData, qid) end
+    end
     local nm
     for _, qid in ipairs(ids) do
         if DG and DG.QuestName then
@@ -260,6 +305,16 @@ local function BisHit(id)
 end
 
 local C_SC_HEAD = { 0.66, 0.68, 0.74 }
+local SC_UP = "|cff78d973"
+local SC_DN = "|cffeb6b61"
+local SC_TAG = "|cffa8adbd"
+
+local function PctSeg(nm, p)
+    if p > 999 then p = 999 elseif p < -999 then p = -999 end
+    local txt = format("%s%+d%%|r", p > 0 and SC_UP or SC_DN, p)
+    if type(nm) == "string" and nm ~= "" then return SC_TAG .. nm .. "|r " .. txt end
+    return txt
+end
 
 local function ScoreRows(id, link)
     local BG = ns.BisModule
@@ -278,12 +333,21 @@ local function ScoreRows(id, link)
     if #rows == 1 then
         local one = rows[1]
         if one.p == 0 then return nil end
+        if type(one.r.p2) == "number" then
+            return { { format("%s  %s · %s", L["BIS 评分"], PctSeg(one.r.b1, one.r.p1), PctSeg(one.r.b2, one.r.p2)),
+                      C_SC_HEAD, true } }
+        end
         return { { format(L["BIS 评分 %+d%%"], one.p), one.p > 0 and C_SC_UP or C_SC_DOWN, true } }
     end
     local out = { { L["BIS 评分"], C_SC_HEAD, true } }
     for _, e in ipairs(rows) do
-        out[#out + 1] = { format("%s %+d%%", tostring(e.r.label or ""), e.p),
-                          e.p > 0 and C_SC_UP or C_SC_DOWN, false }
+        local txt
+        if type(e.r.p2) == "number" then
+            txt = format("%s  %s · %s", tostring(e.r.label or ""), PctSeg(e.r.b1, e.r.p1), PctSeg(e.r.b2, e.r.p2))
+        else
+            txt = format("%s %+d%%", tostring(e.r.label or ""), e.p)
+        end
+        out[#out + 1] = { txt, e.p > 0 and C_SC_UP or C_SC_DOWN, false }
     end
     return out
 end
@@ -297,35 +361,385 @@ local function IlvlOf(id)
 end
 
 local function PriceRows(id)
-    local PM = ns.ProfModule
-    if not PM then return nil end
-    local rows = PM.CrateTipLines and PM.CrateTipLines(id) or nil
-    if not rows and PM.WritTipLines then rows = PM.WritTipLines(id) end
+    local api = getProfAPI()
+    if not api then return nil end
+    local rows = api.CrateTipLines and api.CrateTipLines(id) or nil
+    if not rows and api.WritTipLines then rows = api.WritTipLines(id) end
     return rows
 end
 
+local C_VENDOR_REC = { 1, 0.82, 0 }
+
+local function VendorRecRows(id)
+    local api = getProfAPI()
+    if not api or not api.AHPriceOf or not api.NPCSellPriceOf then return nil end
+    local ah = api.AHPriceOf(id)
+    local sell = api.NPCSellPriceOf(id)
+    if type(ah) ~= "number" or type(sell) ~= "number" then return nil end
+    if ah <= 0 or sell <= 0 then return nil end
+    local net = math.floor(ah * 0.95) - math.floor(sell * 0.05)
+    if net > sell then return nil end
+    return { { ">>" .. L["推荐直接卖商人"] .. "<<", C_VENDOR_REC[1], C_VENDOR_REC[2], C_VENDOR_REC[3] } }
+end
+
 local function PatternRows(id, title)
-    local PM = ns.ProfModule
-    if not PM or not PM.PatternTipLines then return nil end
-    return PM.PatternTipLines(id, title)
+    local api = getProfAPI()
+    if not api or not api.PatternTipLines then return nil end
+    return api.PatternTipLines(id, title)
+end
+
+local function ProductRows(id, title)
+    local api = getProfAPI()
+    if not api or not api.ProductTipLines then return nil end
+    if Cfg().prodOwnOnly and api.ProfKnows and not api.ProfKnows(id) then return nil end
+    return api.ProductTipLines(id, title)
 end
 
 local function WritNeedRows(id, title)
-    local PM = ns.ProfModule
-    if not PM or not PM.WritNeedLines then return nil end
-    return PM.WritNeedLines(id, title)
+    local api = getProfAPI()
+    if not api or not api.WritNeedLines then return nil end
+    return api.WritNeedLines(id, title)
 end
 
 local function CrateNeedRows(id, title)
-    local PM = ns.ProfModule
-    if not PM or not PM.CrateNeedLines then return nil end
-    return PM.CrateNeedLines(id, title)
+    local api = getProfAPI()
+    if not api or not api.CrateNeedLines then return nil end
+    return api.CrateNeedLines(id, title)
 end
 
-local function ExtraRows(id, title)
+local dmTierIdx
+
+local function DarkmoonTiers()
+    if dmTierIdx then return dmTierIdx end
+    local DM = ns.Darkmoon
+    if type(DM) ~= "table" or type(DM.LINES) ~= "table" then return nil end
+    local idx = {}
+    for _, ln in ipairs(DM.LINES) do
+        if type(ln) == "table" then
+            local mats = ln.mats
+            if type(mats) == "table" then
+                for t = 1, #mats do
+                    local mid = mats[t]
+                    if type(mid) == "number" and idx[mid] == nil then idx[mid] = t end
+                end
+            end
+            local alt = ln.alt
+            if type(alt) == "table" and type(alt.id) == "number" and type(alt.t) == "number" and idx[alt.id] == nil then
+                idx[alt.id] = alt.t
+            end
+        end
+    end
+    dmTierIdx = idx
+    return idx
+end
+
+local function DarkmoonNeedRows(id)
+    local idx = DarkmoonTiers()
+    local tier = idx and idx[id]
+    if not tier then return nil end
+    return { { L["需求"] .. ": " .. L["暗月马戏团"] .. " | " .. format(L["档次 %d"], tier), 1, 0.82, 0.4 } }
+end
+TL.DarkmoonNeedRows = DarkmoonNeedRows
+
+local JOURNAL_USE = L["辛德拉内几乎所有怪物掉落，地上「日记书页」物件也可拾取，共 7 页；带到莫丹特·永影旁的「暮影的日记」（35.1, 46.3）阅读，纯背景读物"]
+
+local USE_TEXT = {
+    [276561] = L["阿鲁高书桌上拾取；在银松森林 63.4, 64.3 安波米尔室内最内侧蓝色水晶旁使用，获得召唤达拉然隐藏 BOSS 道具书"],
+    [275989] = L["达拉然隐藏 BOSS 激活物品"],
+    [260348] = JOURNAL_USE,
+    [260349] = JOURNAL_USE,
+    [260350] = JOURNAL_USE,
+    [260351] = JOURNAL_USE,
+    [260352] = JOURNAL_USE,
+    [260353] = JOURNAL_USE,
+    [260354] = JOURNAL_USE,
+    [17191] = L["玛拉顿传送瀑布用：使用后打开传送门，直达「玛拉顿」深处"],
+    [9240] = L["祖尔法拉克召唤加兹瑞拉用：敲响水池边的锣即可召唤 BOSS"],
+    [12384] = L["带在背包里，在冬泉谷打熊怪、雪怪、豹子、奇美拉、巨人、枭兽时，会掉落对应的“魂精”。"],
+}
+
+local function UseRows(id)
+    local txt = USE_TEXT[id]
+    if not txt then return nil end
+    return { { txt, 1, 0.82, 0.4 } }
+end
+TL.UseRows = UseRows
+
+local bookIdx
+local function BookIdx()
+    if bookIdx then return bookIdx end
+    local books = ns.ExploreBooks
+    if type(books) ~= "table" then return nil end
+    bookIdx = {}
+    for _, rec in pairs(books) do
+        local iid = type(rec) == "table" and rec[1] or nil
+        if type(iid) == "number" then bookIdx[iid] = rec end
+    end
+    return bookIdx
+end
+
+local function BookSpot()
+    local TI = ns.ExploreTurnIn
+    if type(TI) ~= "table" then return nil end
+    local side = type(UnitFactionGroup) == "function" and UnitFactionGroup("player") or nil
+    if type(side) == "string" and not IsSecret(side) then side = side:sub(1, 1) else side = nil end
+    local pick
+    for i = 1, #TI do
+        local o = TI[i]
+        if type(o) == "table" and type(o.x) == "number" and type(o.y) == "number" then
+            if side and o.side == side then return o end
+            if not pick then pick = o end
+        end
+    end
+    return pick
+end
+
+local function BookNeedRows(id)
+    local idx = BookIdx()
+    if not (idx and idx[id]) then return nil end
+    local spot = BookSpot()
+    if not spot then return nil end
+    local where = tostring(spot.place or "")
+    if where ~= "" then where = where .. " " end
+    return { { format(L["探索书籍 · 交给「%s」（%s%.1f, %.1f）"],
+        tostring(spot.npc or "?"), where, spot.x, spot.y), 1, 0.82, 0.4 } }
+end
+TL.BookNeedRows = BookNeedRows
+
+local C_DISEN_DIM = { 0.55, 0.55, 0.55 }
+
+local DM_STRANGE, DM_SOUL, DM_VISION, DM_DREAM, DM_ILLUSION = 10940, 11083, 11137, 11176, 16204
+local DM_LMAGIC, DM_GMAGIC = 10938, 10939
+local DM_LAST, DM_GAST = 10998, 11082
+local DM_LMYST, DM_GMYST = 11134, 11135
+local DM_LNETH, DM_GNETH = 11174, 11175
+local DM_LELTR, DM_GELTR = 16202, 16203
+local DM_SGLIM, DM_LGLIM = 10978, 11084
+local DM_SGLOW, DM_LGLOW = 11138, 11139
+local DM_SRAD, DM_LRAD = 11177, 11178
+local DM_SBRIL, DM_LBRIL = 14343, 14344
+local DM_NEXUS = 20725
+
+local DM_PAIRS = {
+    [DM_LMAGIC] = { DM_GMAGIC, 1 / 3 }, [DM_GMAGIC] = { DM_LMAGIC, 3 },
+    [DM_LAST] = { DM_GAST, 1 / 3 }, [DM_GAST] = { DM_LAST, 3 },
+    [DM_LMYST] = { DM_GMYST, 1 / 3 }, [DM_GMYST] = { DM_LMYST, 3 },
+    [DM_LNETH] = { DM_GNETH, 1 / 3 }, [DM_GNETH] = { DM_LNETH, 3 },
+    [DM_LELTR] = { DM_GELTR, 1 / 3 }, [DM_GELTR] = { DM_LELTR, 3 },
+}
+
+local DM_ARMOR = {
+    { 5, 15, { 80, 1, 2, DM_STRANGE }, { 20, 1, 2, DM_LMAGIC } },
+    { 16, 20, { 75, 2, 3, DM_STRANGE }, { 20, 1, 2, DM_GMAGIC }, { 5, 1, 1, DM_SGLIM } },
+    { 21, 25, { 75, 4, 6, DM_STRANGE }, { 15, 1, 2, DM_LAST }, { 10, 1, 1, DM_SGLIM } },
+    { 26, 30, { 75, 1, 2, DM_SOUL }, { 20, 1, 2, DM_GAST }, { 5, 1, 1, DM_LGLIM } },
+    { 31, 35, { 75, 2, 5, DM_SOUL }, { 20, 1, 2, DM_LMYST }, { 5, 1, 1, DM_SGLOW } },
+    { 36, 40, { 75, 1, 2, DM_VISION }, { 20, 1, 2, DM_GMYST }, { 5, 1, 1, DM_LGLOW } },
+    { 41, 45, { 75, 2, 5, DM_VISION }, { 20, 1, 2, DM_LNETH }, { 5, 1, 1, DM_SRAD } },
+    { 46, 50, { 75, 1, 2, DM_DREAM }, { 20, 1, 2, DM_GNETH }, { 5, 1, 1, DM_LRAD } },
+    { 51, 55, { 75, 2, 5, DM_DREAM }, { 20, 1, 2, DM_LELTR }, { 5, 1, 1, DM_SBRIL } },
+    { 56, 60, { 75, 1, 2, DM_ILLUSION }, { 20, 1, 2, DM_GELTR }, { 5, 1, 1, DM_LBRIL } },
+    { 61, 99, { 75, 2, 5, DM_ILLUSION }, { 20, 2, 3, DM_GELTR }, { 5, 1, 1, DM_LBRIL } },
+}
+
+local DM_WEAPON = {
+    { 5, 15, { 80, 1, 2, DM_LMAGIC }, { 20, 1, 2, DM_STRANGE } },
+    { 16, 20, { 75, 1, 2, DM_GMAGIC }, { 20, 2, 3, DM_STRANGE }, { 5, 1, 1, DM_SGLIM } },
+    { 21, 25, { 75, 1, 2, DM_LAST }, { 15, 4, 6, DM_STRANGE }, { 10, 1, 1, DM_SGLIM } },
+    { 26, 30, { 75, 1, 2, DM_GAST }, { 20, 1, 2, DM_SOUL }, { 5, 1, 1, DM_LGLIM } },
+    { 31, 35, { 75, 1, 2, DM_LMYST }, { 20, 2, 5, DM_SOUL }, { 5, 1, 1, DM_SGLOW } },
+    { 36, 40, { 75, 1, 2, DM_GMYST }, { 20, 1, 2, DM_VISION }, { 5, 1, 1, DM_LGLOW } },
+    { 41, 45, { 75, 1, 2, DM_LNETH }, { 20, 2, 5, DM_VISION }, { 5, 1, 1, DM_SRAD } },
+    { 46, 50, { 75, 1, 2, DM_GNETH }, { 20, 1, 2, DM_DREAM }, { 5, 1, 1, DM_LRAD } },
+    { 51, 55, { 75, 1, 2, DM_LELTR }, { 22, 2, 5, DM_DREAM }, { 3, 1, 1, DM_SBRIL } },
+    { 56, 60, { 75, 1, 2, DM_GELTR }, { 22, 1, 2, DM_ILLUSION }, { 3, 1, 1, DM_LBRIL } },
+    { 61, 99, { 75, 2, 3, DM_GELTR }, { 22, 2, 5, DM_ILLUSION }, { 3, 1, 1, DM_LBRIL } },
+}
+
+local DM_RARE = {
+    { 5, 15, { 100, 1, 1, DM_SGLIM }, unconfirmed = true },
+    { 16, 20, { 100, 1, 1, DM_SGLIM } },
+    { 21, 25, { 100, 1, 1, DM_SGLIM } },
+    { 26, 30, { 100, 1, 1, DM_LGLIM } },
+    { 31, 35, { 100, 1, 1, DM_SGLOW } },
+    { 36, 40, { 100, 1, 1, DM_LGLOW } },
+    { 41, 45, { 100, 1, 1, DM_SRAD } },
+    { 46, 50, { 100, 1, 1, DM_LRAD } },
+    { 51, 55, { 100, 1, 1, DM_SBRIL } },
+    { 56, 60, { 100, 1, 1, DM_LBRIL } },
+    { 61, 99, { 99, 1, 1, DM_LBRIL }, { 1, 1, 1, DM_NEXUS } },
+}
+
+local DM_EPIC = {
+    { 40, 45, { 100, 2, 4, DM_SRAD } },
+    { 46, 50, { 100, 2, 4, DM_LRAD } },
+    { 51, 55, { 100, 2, 4, DM_SBRIL } },
+    { 56, 60, { 95, 1, 1, DM_NEXUS }, { 5, 2, 2, DM_NEXUS } },
+    { 61, 99, { 95, 1, 1, DM_NEXUS }, { 5, 2, 2, DM_NEXUS } },
+}
+
+local DM_TABLES = {
+    [2] = { [2] = DM_WEAPON, [3] = DM_RARE, [4] = DM_EPIC },
+    [4] = { [2] = DM_ARMOR, [3] = DM_RARE, [4] = DM_EPIC },
+}
+
+local function DisenFind(classID, quality, level)
+    local byQ = DM_TABLES[classID]
+    local rows = byQ and quality and byQ[quality]
+    if not rows or not level then return nil end
+    for i = 1, #rows do
+        local r = rows[i]
+        if level >= r[1] and level <= r[2] then return r end
+    end
+    return nil
+end
+
+local function DisenMoney(copper)
+    copper = math.floor((tonumber(copper) or 0) + 0.5)
+    local g = math.floor(copper / 10000)
+    local s = math.floor((copper % 10000) / 100)
+    local c = copper % 100
+    local parts = {}
+    if g > 0 then parts[#parts + 1] = g .. "|TInterface\\MoneyFrame\\UI-GoldIcon:0:0|t" end
+    if s > 0 then parts[#parts + 1] = s .. "|TInterface\\MoneyFrame\\UI-SilverIcon:0:0|t" end
+    if c > 0 or #parts == 0 then parts[#parts + 1] = c .. "|TInterface\\MoneyFrame\\UI-CopperIcon:0:0|t" end
+    return table.concat(parts, " ")
+end
+
+local function DisenPct(p)
+    p = tonumber(p) or 0
+    if p == math.floor(p) then return format("%d%%", p) end
+    return format("%.1f%%", p)
+end
+
+local function DisenItemInfo(id)
+    local gi = C_Item and C_Item.GetItemInfo
+    if type(gi) ~= "function" then return nil end
+    local ok, name, _, q, il, _, _, _, _, eq, _, sp, classID = pcall(gi, id)
+    if not ok then return nil end
+    if type(name) ~= "string" or name == "" or IsSecret(name) then return nil end
+    if IsSecret(q) or IsSecret(il) then return nil end
+    return { name = name, quality = q, ilvl = il, classID = classID, equipLoc = eq, sellPrice = sp }
+end
+
+local function DisenPrice(api, itemID)
+    if not api then return nil end
+    local p
+    if type(api.MatPriceOf) == "function" then p = api.MatPriceOf(itemID) end
+    if type(p) ~= "number" or p <= 0 then
+        if type(api.AHPriceOf) == "function" then p = api.AHPriceOf(itemID) end
+    end
+    if type(p) == "number" and p > 0 then return p end
+    local pair = DM_PAIRS[itemID]
+    if pair then
+        local other
+        if type(api.MatPriceOf) == "function" then other = api.MatPriceOf(pair[1]) end
+        if type(other) ~= "number" or other <= 0 then
+            if type(api.AHPriceOf) == "function" then other = api.AHPriceOf(pair[1]) end
+        end
+        if type(other) == "number" and other > 0 then return other * pair[2] end
+    end
+    return nil
+end
+
+local function DisenValue(row, api)
+    local total, complete = 0, not row.unconfirmed
+    for i = 3, #row do
+        local e = row[i]
+        local chance, low, high, itemID = e[1], e[2], e[3], e[4]
+        local each = DisenPrice(api, itemID)
+        if each and not row.unconfirmed then
+            total = total + chance / 100 * (low + high) / 2 * each
+        else
+            complete = false
+        end
+    end
+    return total, complete
+end
+
+local function DisenMatName(mid)
+    local gi = C_Item and C_Item.GetItemInfo
+    if type(gi) == "function" then
+        local ok, nm = pcall(gi, mid)
+        if ok and type(nm) == "string" and nm ~= "" and not IsSecret(nm) then return nm end
+    end
+    if C_Item and type(C_Item.RequestLoadItemDataByID) == "function" then pcall(C_Item.RequestLoadItemDataByID, mid) end
+    return format(L["物品 #%d"], mid)
+end
+
+local function DisenQty(low, high)
+    low = math.floor((tonumber(low) or 1) + 0.5)
+    high = math.floor((tonumber(high) or tonumber(low) or 1) + 0.5)
+    if low >= high then return tostring(low) end
+    return format("%d-%d", low, high)
+end
+
+local function DisenchantRows(id)
+    if type(id) ~= "number" then return nil end
+    local info = DisenItemInfo(id)
+    if not info then return nil end
+    local q = tonumber(info.quality)
+    if not q or q < 2 or q > 4 then return nil end
+    local cls = tonumber(info.classID)
+    if cls ~= 2 and cls ~= 4 then return nil end
+    if type(info.equipLoc) ~= "string" or info.equipLoc == "" then return nil end
+    local vendorVal = tonumber(info.sellPrice) or 0
+    if vendorVal <= 0 then return nil end
+    local level = tonumber(info.ilvl) or 0
+    local row = DisenFind(cls, q, level)
+    if not row then return nil end
+    local api = getProfAPI()
+    local total, complete = DisenValue(row, api)
+    local itemVal = api and api.AHPriceOf and api.AHPriceOf(id) or nil
+    local verdicts = {}
+    if total > 0 then
+        if type(itemVal) == "number" and itemVal > 0 then
+            if total > itemVal then verdicts[#verdicts + 1] = "|cff78d973" .. L["分解>拍卖行"] .. "|r"
+            else verdicts[#verdicts + 1] = "|cffeb6b61" .. L["拍卖行>分解"] .. "|r" end
+        end
+        if vendorVal > 0 then
+            if total > vendorVal then verdicts[#verdicts + 1] = "|cff78d973" .. L["分解>商人"] .. "|r"
+            else verdicts[#verdicts + 1] = "|cffeb6b61" .. L["商人>分解"] .. "|r" end
+        end
+    end
+    local head = L["分解收益"]
+    if #verdicts > 0 then head = head .. "  " .. table.concat(verdicts, "  ") end
+    local rows = {}
+    rows[#rows + 1] = { head, C_SRC[1], C_SRC[2], C_SRC[3] }
+    local count = #row - 2
+    local shown = math.min(count, 4)
+    for i = 1, shown do
+        local e = row[i + 2]
+        local chance, low, high, itemID = e[1], e[2], e[3], e[4]
+        local right = row.unconfirmed and L["未确认"] or DisenPct(chance)
+        rows[#rows + 1] = { DisenMatName(itemID) .. " " .. DisenQty(low, high), 0.85, 0.85, 0.85, true, false,
+            right, 0.62, 0.62, 0.62 }
+    end
+    if count > shown then
+        rows[#rows + 1] = { format(L["等 %d 种"], count), C_DISEN_DIM[1], C_DISEN_DIM[2], C_DISEN_DIM[3], true }
+    end
+    if total > 0 then
+        rows[#rows + 1] = { L["分解价值"], 0.65, 0.9, 1, true, false, DisenMoney(total) .. (complete and "" or " +?"), 1, 1, 1 }
+        if type(itemVal) == "number" and itemVal > 0 then
+            rows[#rows + 1] = { L["市场价"], 0.65, 0.9, 1, true, false, DisenMoney(itemVal), 0.9, 0.9, 0.9 }
+        end
+    else
+        rows[#rows + 1] = { L["（无价格数据）"], C_DISEN_DIM[1], C_DISEN_DIM[2], C_DISEN_DIM[3], true }
+    end
+    return rows
+end
+TL.DisenchantRows = DisenchantRows
+
+local function ExtraRows(id, title, opts)
     local cfg = Cfg()
+    local skipCraft = type(opts) == "table" and opts.skipCraftPrice == true
     local out
     if cfg.need then
+        local brows = BookNeedRows(id)
+        if brows then
+            out = out or {}
+            for i = 1, #brows do out[#out + 1] = brows[i] end
+        end
         local rows = CrateNeedRows(id, title)
         if rows then
             out = out or {}
@@ -336,6 +750,16 @@ local function ExtraRows(id, title)
             out = out or {}
             for i = 1, #wrows do out[#out + 1] = wrows[i] end
         end
+        local drows = DarkmoonNeedRows(id)
+        if drows then
+            out = out or {}
+            for i = 1, #drows do out[#out + 1] = drows[i] end
+        end
+        local urows = UseRows(id)
+        if urows then
+            out = out or {}
+            for i = 1, #urows do out[#out + 1] = urows[i] end
+        end
     end
     if cfg.price then
         local rows = PriceRows(id)
@@ -344,11 +768,32 @@ local function ExtraRows(id, title)
             for i = 1, #rows do out[#out + 1] = rows[i] end
         end
     end
-    if cfg.matPrice then
+    if cfg.matPrice and not skipCraft then
         local rows = PatternRows(id, title)
         if rows then
             out = out or {}
             for i = 1, #rows do out[#out + 1] = rows[i] end
+        end
+    end
+    if cfg.prodPrice and not skipCraft then
+        local prows = ProductRows(id, title)
+        if prows then
+            out = out or {}
+            for i = 1, #prows do out[#out + 1] = prows[i] end
+        end
+    end
+    if cfg.vendorRec then
+        local rows = VendorRecRows(id)
+        if rows then
+            out = out or {}
+            for i = 1, #rows do out[#out + 1] = rows[i] end
+        end
+    end
+    if cfg.disenchant then
+        local drows = DisenchantRows(id)
+        if drows then
+            out = out or {}
+            for i = 1, #drows do out[#out + 1] = drows[i] end
         end
     end
     return out
@@ -364,7 +809,7 @@ local function PackRows(rows, base)
     return out
 end
 
-function TL.Lines(id, link, title)
+function TL.Lines(id, link, title, opts)
     if type(id) ~= "number" then return nil end
     local cfg = Cfg()
     local out
@@ -387,7 +832,11 @@ function TL.Lines(id, link, title)
         else
             local cn = BuildCraft()
             local nm = cn and cn[id]
-            if nm then
+            local api = getProfAPI()
+            local ttl = api and api.ProductCraftTitle and api.ProductCraftTitle(id) or nil
+            if ttl then
+                add(ttl, C_SRC)
+            elseif nm then
                 add(format(L["专业制造（%s）"], nm), C_SRC)
             end
         end
@@ -427,7 +876,7 @@ function TL.Lines(id, link, title)
             end
         end
     end
-    local extra = ExtraRows(id, title)
+    local extra = ExtraRows(id, title, opts)
     if extra then
         if not out then out = {} end
         local base = #out
@@ -488,7 +937,7 @@ local augStamp = {}
 local function TipItemID(tt)
     if type(tt.GetItem) ~= "function" then return nil end
     local ok, _, link = pcall(tt.GetItem, tt)
-    if ok and type(link) == "string" then return tonumber(link:match("item:(%d+)")), link end
+    if ok and type(link) == "string" and not IsSecret(link) then return tonumber(link:match("item:(%d+)")), link end
     return nil
 end
 
@@ -496,7 +945,7 @@ local function PlainWidth(fs)
     if not fs or not fs.GetWidth then return nil end
     local ok, w = pcall(fs.GetWidth, fs)
     if not ok or w == nil then return nil end
-    if issecretvalue and issecretvalue(w) then return nil end
+    if IsSecret(w) then return nil end
     if type(w) ~= "number" or w <= 0 then return nil end
     return w
 end
@@ -507,7 +956,7 @@ local function TipTitle(tt)
     local fs = _G[nm .. "TextLeft1"]
     if not (fs and fs.GetText) then return nil end
     local ok, s = pcall(fs.GetText, fs)
-    if ok and type(s) == "string" and s ~= "" then return s end
+    if ok and type(s) == "string" and not IsSecret(s) and s ~= "" then return s end
     return nil
 end
 
@@ -522,11 +971,11 @@ local function Augment(tt, data)
     if not cfg.global then return end
     local id, link = TipItemID(tt)
     if not id and type(data) == "table" then
-        if type(data.hyperlink) == "string" then
+        if type(data.hyperlink) == "string" and not IsSecret(data.hyperlink) then
             id = tonumber(data.hyperlink:match("item:(%d+)"))
             link = data.hyperlink
         end
-        if not id and type(data.id) == "number" then id = data.id end
+        if not id and type(data.id) == "number" and not IsSecret(data.id) then id = data.id end
     end
     if not id then return end
     if augStamp[tt] == id then
@@ -708,7 +1157,7 @@ function TL.SampleItem()
     if sampCacheId and sampCacheKey == key then return sampCacheId end
     local GM = ns.GearModule
     local BG = ns.BisModule
-    local PM = ns.ProfModule
+    local api = getProfAPI()
     local srcIdx = BuildSrc()
     local curSet
     if BG and type(BG.cur) == "table" then
@@ -758,20 +1207,20 @@ function TL.SampleItem()
     for i = 1, math.min(#sks, SAMPLE_CAP_SRC) do
         pools[#pools + 1] = sks[i]
     end
-    if cfg.price and PM then
-        local cd = ns.CratesData
-        local cr = cd and cd.crates
+    if cfg.price and api then
+        local cr = api.CratesList and api.CratesList() or nil
         if type(cr) == "table" then
             for i = 1, math.min(#cr, 6) do
                 local c = cr[i]
-                if type(c) == "table" and type(c.id) == "number" then pools[#pools + 1] = c.id end
+                local cid = type(c) == "table" and (c.itemID or c.id) or nil
+                if type(cid) == "number" then pools[#pools + 1] = cid end
             end
         end
-        local wr = cd and cd.writs
+        local wr = api.WritsList and api.WritsList() or nil
         if type(wr) == "table" then
             for i = 1, math.min(#wr, 4) do
                 local w = wr[i]
-                local wid = type(w) == "table" and (w.item or w.target) or nil
+                local wid = type(w) == "table" and (w.writItemID or w.targetItemID or w.item or w.target) or nil
                 if type(wid) == "number" then pools[#pools + 1] = wid end
             end
         end
@@ -784,7 +1233,7 @@ function TL.SampleItem()
         if cfg.src then
             if srcIdx[id] then sc = sc + 1 end
         end
-        if cfg.price and PM and ((PM.CrateOf and PM.CrateOf(id)) or (PM.WritOf and PM.WritOf(id))) then
+        if cfg.price and api and ((api.CrateOf and api.CrateOf(id)) or (api.WritOf and api.WritOf(id))) then
             sc = sc + 1
         end
         if cfg.src and not srcIdx[id] then
@@ -861,7 +1310,7 @@ function TL.EnsurePreview(card)
         local link
         if type(self.GetItem) == "function" then
             local ok2, _, l = pcall(self.GetItem, self)
-            if ok2 and type(l) == "string" then
+            if ok2 and type(l) == "string" and not IsSecret(l) then
                 link = l
                 if not id then id = tonumber(l:match("item:(%d+)")) end
             end

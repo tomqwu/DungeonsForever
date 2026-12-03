@@ -47,6 +47,7 @@ local M = {}
 ns.MapModule = M
 
 M.hideOtherPins = false
+M.hideSelf = false
 
 local ZM = { k = 1, x = 0, y = 0, min = 1, max = 3 }
 ns.MapZoom = ZM
@@ -437,6 +438,73 @@ local function bpPaint(host, disp, cr, cg, cb, size)
     end
 end
 
+local DEAD_DISC_TEX = "Interface\\AddOns\\DungeonsForever\\Media\\Common\\CheckDisc"
+local DEAD_X_TEX = "Interface\\AddOns\\DungeonsForever\\Media\\Common\\CrossMark"
+local DEAD_DISC_RGB = { 0.60, 0.10, 0.09, 0.96 }
+local DEAD_X_RGB = { 1, 0.97, 0.95 }
+
+M.DEAD_ALPHA = 0.45
+
+local DEAD_SIZE = { r = 0.54, min = 11, max = 30, x = 0.58, off = 0.30 }
+local DEAD_SIZE_MINI = { r = 0.68, min = 17, max = 46, x = 0.66, off = 0.26 }
+
+local function bpDead(host, dead, size, mini)
+    if not host then return end
+    local rim, disc, mark = host.avDeadRim, host.avDead, host.avDeadX
+    if not dead then
+        if rim then rim:Hide() end
+        if disc then disc:Hide() end
+        if mark then mark:Hide() end
+        return
+    end
+    local cfg = mini and DEAD_SIZE_MINI or DEAD_SIZE
+    local s = (size or M.PIN_MIN) * cfg.r
+    if s < cfg.min then s = cfg.min elseif s > cfg.max then s = cfg.max end
+    if not disc then
+        rim = host:CreateTexture(nil, "OVERLAY", nil, 4)
+        rim:SetTexture(DEAD_DISC_TEX)
+        rim:SetVertexColor(0, 0, 0, 0.55)
+        disc = host:CreateTexture(nil, "OVERLAY", nil, 5)
+        disc:SetTexture(DEAD_DISC_TEX)
+        disc:SetVertexColor(DEAD_DISC_RGB[1], DEAD_DISC_RGB[2], DEAD_DISC_RGB[3], DEAD_DISC_RGB[4])
+        mark = host:CreateTexture(nil, "OVERLAY", nil, 6)
+        mark:SetTexture(DEAD_X_TEX)
+        mark:SetVertexColor(DEAD_X_RGB[1], DEAD_X_RGB[2], DEAD_X_RGB[3])
+        host.avDeadRim, host.avDead, host.avDeadX = rim, disc, mark
+    end
+    local off = s * cfg.off
+    disc:SetSize(s, s)
+    disc:ClearAllPoints()
+    disc:SetPoint("TOPRIGHT", host, "TOPRIGHT", off, off)
+    disc:Show()
+    rim:SetSize(s + 2.5, s + 2.5)
+    rim:ClearAllPoints()
+    rim:SetPoint("CENTER", disc, "CENTER", 0, 0)
+    rim:Show()
+    local xs = s * cfg.x
+    mark:SetSize(xs, xs)
+    mark:ClearAllPoints()
+    mark:SetPoint("CENTER", disc, "CENTER", 0, 0)
+    mark:Show()
+end
+
+M.PaintBossDead = bpDead
+
+local function bpDim(host, a)
+    if not host then return end
+    if host.avRing then host.avRing:SetAlpha(a) end
+    if host.avBase then host.avBase:SetAlpha(a) end
+    if host.avFace then host.avFace:SetAlpha(a) end
+end
+
+M.PaintBossDim = bpDim
+
+local function bossKilled(id, en)
+    local fn = M.BossKilled
+    if not fn then return false end
+    return (fn(id, en)) and true or false
+end
+
 M.MAX_LIST = 30
 M.SHOW_NPC_ID = true
 
@@ -671,7 +739,7 @@ local CUSTOM = {
 M.CUSTOM = CUSTOM
 
 local CUSTOM_FLOOR = {
-    city_of_dalaran = { [1] = "Interface\\AddOns\\DungeonsForever\\Media\\Maps\\Dalaran" },
+    city_of_dalaran = { [1] = "Interface\\AddOns\\DungeonsForever\\Media\\Maps\\Dalaran", [2] = "Interface\\AddOns\\DungeonsForever\\Media\\Maps\\DalaranSewer" },
 }
 M.CUSTOM_FLOOR = CUSTOM_FLOOR
 
@@ -805,7 +873,7 @@ local function FloorName(id, idx)
     local arr = FLOOR_NAMES[FLOOR_KEY[id] or id]
     local t = arr and arr[idx]
     if not t then return nil end
-    local gl = (type(GetLocale) == "function") and GetLocale() or "zhCN"
+    local gl = (type(DF_Locale) == "function") and DF_Locale() or "zhCN"
     if gl == "enUS" then return t[1] end
     if gl == "zhTW" then return t[3] end
     return t[2]
@@ -945,6 +1013,71 @@ local function LayPath(id, lay)
     return WM .. ART[id][1] .. "\\" .. lay
 end
 
+local ART_BY_NAME, ART_FB = nil, {}
+local function ArtNameIndex()
+    if ART_BY_NAME then return ART_BY_NAME end
+    ART_BY_NAME = {}
+    if not (C_Map and C_Map.GetMapInfo) then return ART_BY_NAME end
+    local function add(name, mid)
+        if type(name) ~= "string" or name == "" then return end
+        local l = ART_BY_NAME[name]
+        if not l then l = {} ART_BY_NAME[name] = l end
+        l[#l + 1] = mid
+    end
+    for mid = 1, 2600 do
+        local ok, info = pcall(C_Map.GetMapInfo, mid)
+        if ok and info and (info.mapType == 4 or info.mapType == 5) then
+            add(info.name, mid)
+            if C_Map.GetMapGroupID and C_Map.GetMapGroupMembersInfo then
+                local okg, gid = pcall(C_Map.GetMapGroupID, mid)
+                if okg and gid then
+                    local okm, mem = pcall(C_Map.GetMapGroupMembersInfo, gid)
+                    if okm and type(mem) == "table" then
+                        for _, m in ipairs(mem) do
+                            if m.mapID == mid then add(m.name, mid) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return ART_BY_NAME
+end
+
+function M.ArtFallback(id, idx)
+    local key = tostring(id) .. ":" .. tostring(idx)
+    local hit = ART_FB[key]
+    if hit ~= nil then return hit or nil end
+    ART_FB[key] = false
+    if not (C_Map and C_Map.GetMapArtLayerTextures) then return nil end
+    local fn = (M.FloorNumAt and M.FloorNumAt(id, idx)) or idx
+    local row = FLOOR_NAMES[FLOOR_KEY[id] or id]
+    local en = row and row[fn] and row[fn][1]
+    local cands = en and ArtNameIndex()[en]
+    if not cands then return nil end
+    for _, mid in ipairs(cands) do
+        local ok, tex = pcall(C_Map.GetMapArtLayerTextures, mid, 1)
+        if ok and type(tex) == "table" and #tex > 0 then
+            ART_FB[key] = tex
+            return tex
+        end
+    end
+    return nil
+end
+
+function M.SetTile(t, id, idx, path, n, fixed)
+    if fixed then t:SetTexture(fixed) return end
+    t:SetTexture(path .. n)
+    if t:GetTexture() then return end
+    local alt = path:gsub("Old\\", "\\")
+    if alt ~= path then
+        t:SetTexture(alt .. n)
+        if t:GetTexture() then return end
+    end
+    local fb = M.ArtFallback(id, idx)
+    if fb and fb[n] then t:SetTexture(fb[n]) end
+end
+
 function M.PathFor(id)
     local layers = M.LayersFor(id)
     if not (layers and layers[1]) then return nil end
@@ -986,8 +1119,13 @@ function M.BossesFor(id)
            and ((s[4] and s[4] ~= "") or M.PosFor(id, s[1]) or M.GuideFor(id, s[1])) then
             out = out or {}
             local meta = s[3]
-            out[#out + 1] = { en = s[1], zh = s[2] or s[1], npc = s[4] or "", items = s[5] or {},
-                rare = type(meta) == "string" and meta:find(IN_ZH_RARE, 1, true) ~= nil or false }
+            local lv
+            if type(meta) == "string" then
+                local n = tonumber(meta:match("%s*(%d+)%s*级"))
+                if n then lv = n end
+            end
+            out[#out + 1] = { en = s[1], zh = s[2] or s[1], npc = s[4] or "", items = s[5] or {}, lv = lv,
+                rare = type(meta) == "string" and (meta:find(IN_ZH_RARE, 1, true) ~= nil or meta:find("Rare", 1, true) ~= nil) or false }
         end
     end
     return out
@@ -1030,7 +1168,7 @@ function M.RareBoss(id, en)
             for i = 1, #loot do
                 local s = loot[i]
                 if type(s) == "table" and s[1] and type(s[3]) == "string"
-                   and s[3]:find(IN_ZH_RARE, 1, true) then
+                   and (s[3]:find(IN_ZH_RARE, 1, true) or s[3]:find("Rare", 1, true)) then
                     set[s[1]] = true
                 end
             end
@@ -1096,6 +1234,33 @@ function M.QuestPinsOn()
     return s.mapQuestPins ~= false
 end
 
+function M.PinsHidden()
+    local s = DungeonsForeverDB and DungeonsForeverDB.dungeon
+    if type(s) ~= "table" then return false end
+    return s.mapPinsHidden == true
+end
+
+function M.SetPinsHidden(v)
+    local db = DungeonsForeverDB
+    if type(db) ~= "table" then return end
+    db.dungeon = db.dungeon or {}
+    db.dungeon.mapPinsHidden = v and true or false
+    if M.SyncPins then pcall(M.SyncPins, M) end
+    if M.SyncWorldQuestPins then pcall(M.SyncWorldQuestPins) end
+    if ns.MapWorldModule and ns.MapWorldModule.ResetPins then
+        pcall(ns.MapWorldModule.ResetPins)
+    end
+    if ns.ExploreMapRefresh then pcall(ns.ExploreMapRefresh) end
+end
+
+function M.QuestTakeableOnly()
+    local s = DungeonsForeverDB and DungeonsForeverDB.dungeon
+    local c = s and s.mapQuestPinsCfg
+    if type(c) ~= "table" then return true end
+    if type(c.scope) ~= "table" then return true end
+    return c.scope.take ~= false
+end
+
 function M.SideOK(sd)
     if not sd then return true end
     if sd ~= "A" and sd ~= "H" then return true end
@@ -1120,12 +1285,19 @@ function M.QuestClassOK(qid)
     local cls = (type(row) == "table") and row[15] or nil
     if type(cls) ~= "string" or cls == "" then return true end
     if not UnitClass then return true end
-    local pc = UnitClass("player")
-    if not pc then return true end
+    local cn, tok = UnitClass("player")
+    if not cn then return true end
     local list = DG.QClassList and DG.QClassList(cls) or nil
-    if not list then return cls == pc end
+    if not list then
+        if cn == cls then return true end
+        local t = DG.QCLASS_TOKEN and DG.QCLASS_TOKEN[cls]
+        return (t and tok and t == tok) and true or false
+    end
     for i = 1, #list do
-        if list[i] == pc then return true end
+        local s = list[i]
+        if s == cn then return true end
+        local t = DG.QCLASS_TOKEN and DG.QCLASS_TOKEN[s]
+        if t and tok and t == tok then return true end
     end
     return false
 end
@@ -1568,6 +1740,7 @@ local function BuildPins()
         pinBtns[i] = bt
     end
     frame.pinBtns = pinBtns
+    if ns.MapPlayer then ns.MapPlayer.Attach(frame) end
 end
 
 local function BuildListRows(host)
@@ -1585,6 +1758,9 @@ local function BuildListRows(host)
         r.fs = MakeFS(r, 14, C_TEXT, "LEFT")
         r.fs:SetPoint("LEFT", r.__av, "RIGHT", 6, 0)
         r.fs:SetPoint("RIGHT", r, "RIGHT", -6, 0)
+        r.lv = MakeFS(r, 12, C_GREY, "RIGHT")
+        r.lv:SetPoint("LEFT", r.__av, "RIGHT", 6, 0)
+        r.lv:Hide()
         r.npc = MakeFS(r, 12, C_GREY, "LEFT")
         r.npc:Hide()
         if ns.hui and ns.hui.MakeSolidChip and ns.hui.ChipH then
@@ -1646,6 +1822,7 @@ local function BuildBlocks(host)
     if not frame or frame.__blocksReady then return end
     frame.__blocksReady = true
     local detChild, innerW = frame.detChild, frame.innerW
+    local detScroll = frame.detScroll
     local blocks = {}
     for i = 1, 3 do
         local b = CreateFrame("Frame", nil, detChild)
@@ -2629,7 +2806,8 @@ M.ROUTE_ON = { blackfathom_deeps = true, ragefire_chasm = true, wailing_caverns 
                maraudon = true, zul_farrak = true, sunken_temple = true, scholomance = true,
                stratholme_main = true, stratholme_service = true,
                dire_maul_east = true, dire_maul_north = true, dire_maul_west = true,
-               the_drowned_city = true, kroldok_stronghold = true }
+               the_drowned_city = true, kroldok_stronghold = true,
+               alcaz_prison = true, blackmaw_hold = true, shapers_terrace = true }
 
 function M.RouteOn(id)
     return id ~= nil and M.ROUTE_ON[id] == true
@@ -2662,6 +2840,7 @@ function M.SaveMapFlags()
     s.mapQuestHidden = M.hideQuestPins or nil
     s.mapNoteHidden = M.hideNotePins or nil
     s.mapOtherHidden = M.hideOtherPins or nil
+    s.mapSelfHidden = M.hideSelf or nil
     if M.routeThin then
         s.mapRouteThin = nil
     else
@@ -2718,6 +2897,7 @@ function M.LoadMapState()
     M.hideQuestPins = s.mapQuestHidden and true or false
     M.hideNotePins = s.mapNoteHidden and true or false
     M.hideOtherPins = s.mapOtherHidden and true or false
+    M.hideSelf = s.mapSelfHidden and true or false
     M.routeThin = not (s.mapRouteThin == false)
     M.routeOff = s.mapRouteOff and true or false
     local nos = tonumber(s.mapNoSize)
@@ -3210,7 +3390,7 @@ local function noBadge(p)
     e.inner:SetTexture(M.ROUTE_DOT_TEX)
     e.inner:SetVertexColor(0.06, 0.05, 0.04, 0.92)
     e.txt = p.host:CreateFontString(nil, "OVERLAY")
-    e.txt:SetFont("Fonts\\ARHei.ttf", 12, "OUTLINE")
+    e.txt:SetFont(ns.SafeFont("Fonts\\ARHei.ttf"), 12, "OUTLINE")
     e.txt:SetTextColor(1, 1, 1)
     p.list[i] = e
     return e
@@ -3236,7 +3416,7 @@ function M.SyncNoBadges(host, tag, cw, ch, items, uk)
             e.inner:ClearAllPoints()
             e.inner:SetPoint("CENTER", host, "TOPLEFT", x, y)
             e.inner:SetSize(di, di)
-            e.txt:SetFont("Fonts\\ARHei.ttf", math.floor(d * (it[7] and 0.44 or 0.58)), "OUTLINE")
+            e.txt:SetFont(ns.SafeFont("Fonts\\ARHei.ttf"), math.floor(d * (it[7] and 0.44 or 0.58)), "OUTLINE")
             e.txt:SetText(it[4])
             e.txt:ClearAllPoints()
             e.txt:SetPoint("CENTER", host, "TOPLEFT", x, y)
@@ -3405,8 +3585,8 @@ local function resyncRouteAll()
     if MWm and MWm.Sync then pcall(MWm.Sync) end
 end
 
-function M.ShowRouteSetMenu(owner)
-    if not (ns.hui and ns.hui.ShowMenu) then return end
+function M.RouteSetItems(rebuild)
+    rebuild = rebuild or function() end
     local cur = tonumber(ns.RouteNoSize) or 20
     local items = {}
     items[#items + 1] = {
@@ -3416,7 +3596,7 @@ function M.ShowRouteSetMenu(owner)
             M.CycleRoutePalette()
             M.SaveMapFlags()
             resyncRouteAll()
-            M.ShowRouteSetMenu(owner)
+            rebuild()
         end,
     }
     items[#items + 1] = {
@@ -3426,7 +3606,7 @@ function M.ShowRouteSetMenu(owner)
             M.routeThin = not M.routeThin
             M.SaveMapFlags()
             resyncRouteAll()
-            M.ShowRouteSetMenu(owner)
+            rebuild()
         end,
     }
     items[#items + 1] = {
@@ -3440,10 +3620,15 @@ function M.ShowRouteSetMenu(owner)
             ns.RouteNoSize = nxt
             M.SaveMapFlags()
             resyncRouteAll()
-            M.ShowRouteSetMenu(owner)
+            rebuild()
         end,
     }
-    ns.hui.ShowMenu(items, { owner = owner, anchor = owner })
+    return items
+end
+
+function M.ShowRouteSetMenu(owner)
+    if not (ns.hui and ns.hui.ShowMenu) then return end
+    ns.hui.ShowMenu(M.RouteSetItems(function() M.ShowRouteSetMenu(owner) end), { owner = owner, anchor = owner })
 end
 
 function M.SyncPins()
@@ -3516,8 +3701,10 @@ function M.SyncPins()
             local kind = p.kind or "boss"
             local ps = M.PinScale()
             local dim = (kind == "boss") and M.RareBoss(M.curId, p.en) or false
-            bt:SetAlpha(dim and 0.5 or 1)
-            bt.nm:SetAlpha(dim and 0.5 or 1)
+            local dead = (kind == "boss") and bossKilled(M.curId, p.en) or false
+            local pa = dim and 0.5 or 1
+            bt:SetAlpha(pa)
+            bt.nm:SetAlpha(pa)
             local skip = nil
             bt.__kind, bt.__p = kind, p
             bt.__en, bt.__zh = p.en, p.zh
@@ -3624,8 +3811,10 @@ function M.SyncPins()
                 bt.dot:Hide()
                 bt.__av:Show()
                 local isSel = (M.detailEn == p.en) or false
-                bpPaint(bt.__av, bpDisp(M.curId, p.en), cr, cg, cb,
-                    (isSel and M.PIN_SIZE or M.PIN_MIN) * ps)
+                local asz = (isSel and M.PIN_SIZE or M.PIN_MIN) * ps
+                bpPaint(bt.__av, bpDisp(M.curId, p.en), cr, cg, cb, asz)
+                bpDim(bt.__av, (dead and not dim) and M.DEAD_ALPHA or 1)
+                bpDead(bt.__av, dead, asz)
             end
             local sel = (kind == "boss") and (M.detailEn == p.en) or false
             if kind == "boss" and not sel then nm = "" end
@@ -3698,7 +3887,7 @@ end
 function M.PinOnClick(self, inWorld)
     local kind, p = self.__kind, self.__p
     if kind == "boss" and p and p.en then
-        M.Select(p.en)
+        M.Select(p.en, self.__dfView)
     elseif kind == "quest" and p and p.id then
         M.GotoQuest(p.id, inWorld)
     elseif kind == "prev" or kind == "next" then
@@ -3782,15 +3971,11 @@ function M.GotoQuest(qid, inWorld)
         if M.curId and ns.ShowDungeonDetail then ns.ShowDungeonDetail(M.curId) end
     end
     if not U then return end
-    local row = DG.QuestRowByID and DG.QuestRowByID(qid)
-    local qsd = (type(row) == "table") and row[2] or nil
-    if (qsd == "A" or qsd == "H") and U.dungeonQSide ~= qsd then U.dungeonQSide = qsd end
-    U.dungeonQView = "list"
-    U.dungeonQFlow = nil
-    U.dungeonQuestSel = qid
-    U.dungeonQListKey = nil
     if U.SetDungeonTab then
         pcall(U.SetDungeonTab, U, "quest")
+    end
+    if U.SelectDungeonQuest then
+        U:SelectDungeonQuest(qid)
     elseif U.RenderDungeonQuests then
         U:RenderDungeonQuests()
     end
@@ -3959,7 +4144,7 @@ function M.PinOnEnter(self)
             end
         end
     elseif self.__kind == "rare" then
-        GameTooltip:AddLine(L["稀有"] .. "：" .. (p.name or ""), 0.72, 0.76, 0.85, true)
+        GameTooltip:AddLine(L["稀有"] .. L["："] .. (p.name or ""), 0.72, 0.76, 0.85, true)
     elseif self.__kind == "note" then
         GameTooltip:AddLine(L["注释"], 1, 0.82, 0, true)
         if p.text and p.text ~= "" then
@@ -4010,6 +4195,8 @@ end
 function M.SyncPinBtns()
     local frame = M.frame
     if not frame then return end
+    local hdr = frame.hdrCard
+    local prev = hdr
     local bb = frame.bossPinBtn
     if bb then
         local any = M.HasKindPins(M.curId, "boss") or M.HasKindPins(M.curId, "quest")
@@ -4021,7 +4208,14 @@ function M.SyncPinBtns()
         bb:SetText(L["图钉显示"])
         Host.SetButtonSelected(bb, dim)
         M.FitPinBtn(bb)
+        bb:ClearAllPoints()
+        if prev == hdr then
+            bb:SetPoint("LEFT", hdr, "LEFT", M.SIDE_PAD, 0)
+        else
+            bb:SetPoint("LEFT", prev, "RIGHT", M.PIN_BTN_GAP, 0)
+        end
         bb:SetShown(any)
+        if any then prev = bb end
     end
     local rb = frame.routePinBtn
     if rb then
@@ -4029,6 +4223,12 @@ function M.SyncPinBtns()
         rb:SetText(L["路线显示"])
         Host.SetButtonSelected(rb, vis < tot)
         M.FitPinBtn(rb)
+        rb:ClearAllPoints()
+        if prev == hdr then
+            rb:SetPoint("LEFT", hdr, "LEFT", M.SIDE_PAD, 0)
+        else
+            rb:SetPoint("LEFT", prev, "RIGHT", M.PIN_BTN_GAP, 0)
+        end
         rb:SetShown(M.HasRoute(M.curId))
     end
 end
@@ -4055,6 +4255,15 @@ function M.ToggleOtherPins()
     M.hideOtherPins = not M.hideOtherPins
     M.SaveMapFlags()
     M.SyncPins()
+end
+
+function M.ToggleSelf()
+    M.hideSelf = not M.hideSelf
+    M.SaveMapFlags()
+    local MP = ns.MapPlayer
+    if MP and MP.views then
+        for v in pairs(MP.views) do pcall(MP.Sync, v) end
+    end
 end
 
 function M.ShowPinMenu(owner)
@@ -4100,6 +4309,15 @@ function M.ShowPinMenu(owner)
             end,
         }
     end
+    items[#items + 1] = {
+        text = L["自身位置"],
+        checked = not M.hideSelf,
+        color = M.hideSelf and "|cff7a6a52" or nil,
+        func = function()
+            M.ToggleSelf()
+            M.ShowPinMenu(owner)
+        end,
+    }
     ns.hui.ShowMenu(items, { owner = owner, anchor = owner })
 end
 
@@ -4157,6 +4375,7 @@ local function ApplyModel(m, npc, disp)
     if disp and type(m.SetDisplayInfo) == "function" then
         pcall(m.SetDisplayInfo, m, disp)
     elseif npc then
+        if m.ClearModel then pcall(m.ClearModel, m) end
         m:SetCreature(npc)
     end
 end
@@ -4283,7 +4502,7 @@ function M.SyncSide(forceFrame)
                     n = n + 1
                     local r = frame.questRows[n]
                     local nm = DG.QuestName(qid)
-                    r.name:SetText(format("《%s》", nm or tostring(qid)))
+                    r.name:SetText(format(L["《%s》"], nm or tostring(qid)))
                     local mk = QMARK_STATE[st]
                     if mk then
                         r.ic:SetTexture("Interface\\AddOns\\DungeonsForever\\Media\\Common\\CheckDisc")
@@ -4433,7 +4652,7 @@ function M.SyncSide(forceFrame)
                 local fbIcon = (type(slug) == "string" and slug ~= "")
                     and ("Interface\\Icons\\" .. slug) or nil
                 local cn, ic, cd = M.SpellRowFor(sidN, nm, ds ~= "" and ds or nil, fbIcon)
-                if sidN and (cn == nil or cn == "") then cn = "法术 #" .. sidN end
+                if sidN and (cn == nil or cn == "") then cn = L["法术 #"] .. sidN end
                 r.__sid = sidN
                 r.fs:SetText(cn or "")
                 r.ds:SetText(cd or "")
@@ -4541,7 +4760,11 @@ function M.SyncSide(forceFrame)
             y = y + M.BLK_GAP
 
             frame.detChild:SetHeight(math.max(30, -y + 10))
-            frame.detScroll:SetVerticalScroll(0)
+            local detKey = tostring(id) .. "|" .. tostring(detailEn)
+            if frame.__detKey ~= detKey then
+                frame.__detKey = detKey
+                frame.detScroll:SetVerticalScroll(0)
+            end
             if frame.listBar then frame.listBar:Hide() end
             M.SyncScrollBar(frame.detScroll)
             return
@@ -4565,9 +4788,24 @@ function M.SyncSide(forceFrame)
         n = n + 1
         local r = frame.listRows[n]
         r.__en = bosses[i].en
+        local blv = bosses[i].lv
+        if blv then
+            if blv >= 999 then
+                r.lv:SetText("??")
+            else
+                r.lv:SetText(format(L["等级%d"], blv))
+            end
+            r.lv:Show()
+        else
+            r.lv:Hide()
+        end
         r.fs:SetText(bosses[i].zh or bosses[i].en)
         r.fs:ClearAllPoints()
-        r.fs:SetPoint("LEFT", r.__av, "RIGHT", 6, 0)
+        if blv then
+            r.fs:SetPoint("LEFT", r.lv, "RIGHT", 6, 0)
+        else
+            r.fs:SetPoint("LEFT", r.__av, "RIGHT", 6, 0)
+        end
         local npcId = M.SHOW_NPC_ID and bosses[i].npc
         if npcId and npcId ~= "" then
             r.npc:SetText("#" .. npcId)
@@ -4592,6 +4830,7 @@ function M.SyncSide(forceFrame)
         end
         local cr, cg, cb = M.BossColor(id, bosses[i].en)
         bpPaint(r.__av, bpDisp(id, bosses[i].en), cr, cg, cb, 32)
+        bpDead(r.__av, bossKilled(id, bosses[i].en), 32)
         if r.__card then PiecesSetShown(r.__card, nativeRow) end
         if nativeRow then
             for _, t in ipairs(r.__borderPieces or {}) do t:SetVertexColor(0.42, 0.32, 0.20) end
@@ -4634,6 +4873,13 @@ end
 
 function M.Select(en, host)
     local mapWin = host and host.__mapWin and ns.MapWindowModule or nil
+    if not mapWin then
+        local sh = M.SideHost
+        if sh and sh.__mapWin and sh.IsShown and sh:IsShown() then
+            mapWin = ns.MapWindowModule
+            host = sh
+        end
+    end
     local id = mapWin and mapWin.curId or M.curId
     if not (id and en) then return end
     local bosses = M.BossesFor(id)
@@ -4646,18 +4892,21 @@ function M.Select(en, host)
     if cur == en then en = nil end
     if mapWin then
         host.__detailEn = en
-    else
         M.detailEn = en
+        if en then
+            host.sideQuests = nil
+            local idx = M.BossLayer(id, en)
+            if idx then mapWin.curLayer = idx end
+        end
+        mapWin.Sync()
+        return
     end
+    M.detailEn = en
     if en then
+        if M.frame then M.frame.sideQuests = nil end
         local idx = M.BossLayer(id, en)
         if idx then
-            if mapWin then
-                if mapWin.curLayer ~= idx then
-                    mapWin.curLayer = idx
-                    mapWin.Sync()
-                end
-            elseif idx ~= M.curLayer then
+            if idx ~= M.curLayer then
                 if M.frame and M.frame:IsShown() then
                     M.SetLayer(idx)
                 else
@@ -4671,11 +4920,16 @@ function M.Select(en, host)
 end
 
 function M.ShowList(host)
+    M.detailEn = nil
     if host and host.__mapWin then
         host.__detailEn = nil
-    else
-        M.detailEn = nil
+        host.__detKey = nil
+        local MWm = ns.MapWindowModule
+        if MWm and MWm.Sync then MWm.Sync() end
+        return
     end
+    if M.frame then M.frame.__detKey = nil end
+    if M.SideHost then M.SideHost.__detKey = nil end
     M.SyncPins()
     M.SyncSide()
 end
@@ -4738,6 +4992,7 @@ function M.Paint(d)
     frame.baseW, frame.baseH = cw, ch
     local zw, zh = cw * ZM.k, ch * ZM.k
     frame.pinW, frame.pinH = zw, zh
+    if ns.MapPlayer then ns.MapPlayer.Set(frame, M.curId, M.CurFloorNum and M.CurFloorNum() or nil) end
     local lx, ly = ZM.Limits(cw, ch)
     ZM.ClampTo(lx, ly)
 
@@ -4814,7 +5069,7 @@ function M.Paint(d)
     else
         for _, p in ipairs(lay) do
             local t = frame.tiles[p.n]
-            t:SetTexture((fixTile and fixTile[p.n]) or (path .. p.n))
+            M.SetTile(t, id, idx, path, p.n, fixTile and fixTile[p.n])
             t:SetTexCoord(p.u0, p.u1, p.v0, p.v1)
             t:ClearAllPoints()
             t:SetPoint("TOPLEFT", frame.canvas, "TOPLEFT", p.x, -p.y)
@@ -4956,7 +5211,7 @@ local function wpPinAcquire(canvas)
                     GameTooltip:AddLine(dn .. " " .. L["副本任务"], 0.66, 0.66, 0.66, true)
                 end
             end
-            GameTooltip:AddLine((L["点击进入[无限副本手册]任务详情"] or ""):gsub("%[(.-)%]", "|cffffd100[%1]|r"), 0.62, 0.62, 0.62, true)
+            GameTooltip:AddLine((L["点击进入[" .. L["无限副本手册"] .. "]任务详情"] or ""):gsub("%[(.-)%]", "|cffffd100[%1]|r"), 0.62, 0.62, 0.62, true)
             GameTooltip:Show()
         end)
         p:SetScript("OnLeave", function()
@@ -4985,9 +5240,10 @@ local function wpPinAcquire(canvas)
                 end
             end
             if not dk then return end
-            U.dungeonQuestSel = qid
             if ns.ShowDungeonDetail then ns.ShowDungeonDetail(dk) end
             if U.SetDungeonTab then U:SetDungeonTab("quest") end
+            if U.SelectDungeonQuest then U:SelectDungeonQuest(qid) end
+            M.QuestScrollTo(qid)
             ns.PlaySound(1)
         end)
     end
@@ -4997,7 +5253,8 @@ local function wpPinAcquire(canvas)
     return p
 end
 
-local WP_DEF = { size = 18, world = false, scope = { lv = true, reco = true, enter = true, all = false, grey = true } }
+local WP_DEF = { size = 18, world = false, layer = "above", scope = { lv = true, reco = true, enter = true, all = false, grey = true, take = true } }
+local WP_LAYER_BELOW = 2019
 
 local function wpCfg()
     local db = ns.DB and ns.DB()
@@ -5014,11 +5271,43 @@ local function wpCfg()
     end
     if c.size == nil then c.size = WP_DEF.size end
     if c.world == nil then c.world = WP_DEF.world end
+    if c.layerVer ~= 2 then
+        c.layerVer = 2
+        c.layer = "above"
+    end
+    if c.layer ~= "above" and c.layer ~= "below" then c.layer = WP_DEF.layer end
     if type(c.scope) ~= "table" then c.scope = {} end
     for k, v in pairs(WP_DEF.scope) do
         if c.scope[k] == nil then c.scope[k] = v end
     end
     return c
+end
+
+function M.PinsLayer()
+    return wpCfg().layer
+end
+
+function M.SetPinsLayer(v)
+    local c = wpCfg()
+    c.layer = (v == "below") and "below" or "above"
+    c.layerVer = 2
+    if M.SyncWorldQuestPins then pcall(M.SyncWorldQuestPins) end
+    if ns.MapWorldModule and ns.MapWorldModule.RefreshPins then pcall(ns.MapWorldModule.RefreshPins) end
+    if ns.ExploreMapRefresh then pcall(ns.ExploreMapRefresh) end
+    if ns.SyncQuestPinIcon then pcall(ns.SyncQuestPinIcon) end
+    return c.layer
+end
+
+function M.TogglePinsLayer()
+    return M.SetPinsLayer(M.PinsLayer() == "above" and "below" or "above")
+end
+
+function ns.MapPinLevel(natural)
+    if type(natural) ~= "number" then return natural end
+    if M.PinsLayer() ~= "above" and natural > WP_LAYER_BELOW then
+        return WP_LAYER_BELOW
+    end
+    return natural
 end
 
 local wpDlvCache
@@ -5041,7 +5330,7 @@ end
 function M.SyncWorldQuestPins()
     if not (WorldMapFrame and WorldMapFrame.IsShown and WorldMapFrame:IsShown()
             and WorldMapFrame.GetMapID) then return end
-    if not M.QuestPinsOn() then
+    if not M.QuestPinsOn() or M.PinsHidden() then
         wpRelease()
         return
     end
@@ -5078,10 +5367,16 @@ function M.SyncWorldQuestPins()
         end
     end
     local lvl
-    if base and base > 0 then lvl = base + 1 end
+    if base and base > 0 then
+        lvl = base + 1
+        if wpCfg().layer ~= "above" then
+            lvl = math.min(WP_LAYER_BELOW, lvl)
+        end
+    end
     local data = wpStatic()
     local cfg = wpCfg()
     local sc2 = cfg.scope
+    local takeOnly = sc2.take ~= false
     local lv = (UnitLevel and UnitLevel("player")) or 0
     local side = DG.PlayerSide and DG.PlayerSide() or nil
     local nOn = (sc2.lv and 1 or 0) + (sc2.reco and 1 or 0) + (sc2.enter and 1 or 0)
@@ -5096,7 +5391,25 @@ function M.SyncWorldQuestPins()
         useLv, useReco, useEnter = sc2.lv == true, sc2.reco == true, sc2.enter == true
     end
     local dlv = wpDlv()
-    local pcls = (UnitClass and UnitClass("player")) or nil
+    local pcn, ptok
+    if UnitClass then pcn, ptok = UnitClass("player") end
+    local function wpClassOK(raw)
+        if not raw or raw == "" then return true end
+        if not pcn then return true end
+        local list = DG.QClassList and DG.QClassList(raw)
+        if not list then
+            if pcn == raw then return true end
+            local t = DG.QCLASS_TOKEN and DG.QCLASS_TOKEN[raw]
+            return (t and ptok and t == ptok) and true or false
+        end
+        for i = 1, #list do
+            local s = list[i]
+            if s == pcn then return true end
+            local t = DG.QCLASS_TOKEN and DG.QCLASS_TOKEN[s]
+            if t and ptok and t == ptok then return true end
+        end
+        return false
+    end
     local function wpGrey(qlv)
         if GetQuestDifficultyColor then
             local ok, c = pcall(GetQuestDifficultyColor, qlv)
@@ -5117,8 +5430,10 @@ function M.SyncWorldQuestPins()
         return qlv <= g
     end
     local function qHit(q)
+        if DG.QuestRepeat and DG.QuestRepeat(q[1]) then return false end
+        if takeOnly and DG.QuestTakeable and not DG.QuestTakeable(q[1]) then return false end
         if side and q[2] and q[2] ~= side then return false end
-        if pcls and q[15] and q[15] ~= pcls then return false end
+        if not wpClassOK(q[15]) then return false end
         if DG.QuestRaceOK and not DG.QuestRaceOK(q[1]) then return false end
         local r = data.qdk[q[1]] and dlv[data.qdk[q[1]]]
         local qlv = q[3]
@@ -5149,11 +5464,12 @@ function M.SyncWorldQuestPins()
     end
     local function segOk(seg)
         if (DG.QuestState and DG.QuestState(seg)) ~= "todo" then return false end
+        if takeOnly and DG.QuestTakeable and not DG.QuestTakeable(seg) then return false end
         local sq = DG.QuestRowByID and DG.QuestRowByID(seg)
         local qlv
         if sq then
             if side and sq[2] and sq[2] ~= side then return false end
-            if pcls and sq[15] and sq[15] ~= pcls then return false end
+            if not wpClassOK(sq[15]) then return false end
             if DG.QuestRaceOK and not DG.QuestRaceOK(seg) then return false end
             local sp = sq[9]
             if type(sp) == "table" then
@@ -5332,30 +5648,8 @@ local function wpSetFs(parent, size, col)
 end
 
 local function wpMkBtn(parent, text, w)
-    local b = CreateFrame("Button", nil, parent)
-    b:SetSize(w or 46, 24)
-    b:EnableMouse(true)
-    if ns.hui and ns.hui.BuildRoundedBG and ns.hui.BuildRoundBorder then
-        b.fills = ns.hui.BuildRoundedBG(b, 8, { 1, 1, 1, 0.06 }, "both", false, nil, true)
-        b.edges = ns.hui.BuildRoundBorder(b, 8, { 0.40, 0.43, 0.50 })
-    else
-        b.bg = b:CreateTexture(nil, "BACKGROUND")
-        b.bg:SetAllPoints()
-        b.bg:SetColorTexture(1, 1, 1, 0.06)
-    end
-    local fs = wpSetFs(b, 14, WP_TXT)
-    fs:SetJustifyH("CENTER")
-    fs:SetAllPoints()
-    fs:SetText(text)
-    b:SetFontString(fs)
-    b:SetScript("OnEnter", function(self)
-        for _, t in ipairs(self.fills or {}) do t:SetAlpha(0.14) end
-        if self.bg then self.bg:SetAlpha(0.14) end
-    end)
-    b:SetScript("OnLeave", function(self)
-        for _, t in ipairs(self.fills or {}) do t:SetAlpha(0.06) end
-        if self.bg then self.bg:SetAlpha(0.06) end
-    end)
+    local b = Host.NewButton(parent, text, w or 46, 24, 14)
+    if b.SetPushedTextOffset then pcall(b.SetPushedTextOffset, b, 0, 0) end
     return b
 end
 
@@ -5395,7 +5689,7 @@ local function wpStepperRow(content, y, label, minv, maxv, step, get, set, fmt)
     local plus = wpMkBtn(content, "+", 24)
     plus:SetPoint("TOPRIGHT", content, "TOPRIGHT", 0, y)
     local minus = wpMkBtn(content, "-", 24)
-    minus:SetPoint("TOPRIGHT", plus, "TOPLEFT", -4, 0)
+    minus:SetPoint("TOPRIGHT", plus, "TOPLEFT", -8, 0)
     local val = wpSetFs(content, 14, WP_TXT)
     val:SetJustifyH("RIGHT")
     val:SetPoint("RIGHT", minus, "LEFT", -6, 0)
@@ -5417,6 +5711,44 @@ local function wpStepperRow(content, y, label, minv, maxv, step, get, set, fmt)
     }
 end
 
+local function wpOptRow(content, y, label, opts, get, set)
+    local lab = wpSetFs(content, 14, WP_TXT)
+    lab:SetJustifyH("LEFT")
+    lab:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y - 5)
+    lab:SetText(label)
+    local cw = content.GetWidth and content:GetWidth() or 0
+    if type(cw) ~= "number" or cw <= 1 then cw = 196 end
+    local btns = {}
+    local paint
+    for i = 1, #opts do
+        local o = opts[i]
+        local b = wpMkBtn(content, o[2], cw)
+        b.__key = o[1]
+        if i == 1 then
+            b:SetPoint("TOPLEFT", content, "TOPLEFT", 0, y - 26)
+        else
+            b:SetPoint("TOPLEFT", btns[i - 1], "BOTTOMLEFT", 0, -8)
+        end
+        b:SetScript("OnClick", function(self)
+            set(self.__key)
+            paint()
+            ns.PlaySound(1)
+            M.SyncWorldQuestPins()
+        end)
+        btns[i] = b
+    end
+    paint = function()
+        local cur = get()
+        for i = 1, #btns do
+            Host.SetButtonSelected(btns[i], btns[i].__key == cur)
+        end
+    end
+    paint()
+    return {
+        sync = function() paint() end,
+    }
+end
+
 local function wpCreatePanel()
     local host = ns.MainFrame or UIParent
     local f = CreateFrame("Frame", "DFQuestPinSettings", host, "BackdropTemplate")
@@ -5430,7 +5762,7 @@ local function wpCreatePanel()
         f:SetPoint("BOTTOMLEFT", host, "BOTTOMRIGHT", 4, 0)
     else
         f:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-        f:SetHeight(390)
+        f:SetHeight(430)
     end
     f:Hide()
     f:SetScript("OnHide", function()
@@ -5441,7 +5773,7 @@ local function wpCreatePanel()
     local title = wpSetFs(f, 16, WP_WHT)
     title:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -8)
     title:SetJustifyH("LEFT")
-    title:SetText(L["图钉设置"])
+    title:SetText(L["任务设置"])
     local syncers = {}
     local resetB = wpMkBtn(f, L["重置"], 56)
     resetB:SetPoint("TOPRIGHT", f, "TOPRIGHT", -12, -6)
@@ -5463,6 +5795,19 @@ local function wpCreatePanel()
             function(v) wpCfg().size = v end,
             function(v) return tostring(v) end)
         syncers[#syncers + 1] = function() row:sync() end
+        y = y - 30
+    end
+    do
+        local tg = wpToggleRow(content, y, L["不显示无法接取的任务"],
+            function() return wpCfg().scope.take == true end,
+            function(v)
+                wpCfg().scope.take = v
+                local du = ns.DungeonUI
+                if du and type(du.RenderDungeonQuests) == "function" then
+                    pcall(du.RenderDungeonQuests, du)
+                end
+            end)
+        syncers[#syncers + 1] = function() tg:sync() end
         y = y - 30
     end
     y = y - 8
@@ -5493,6 +5838,16 @@ local function wpCreatePanel()
             function(v) wpCfg().world = v end)
         syncers[#syncers + 1] = function() tg:sync() end
         y = y - 24
+    end
+    y = y - 8
+    do
+        local row = wpOptRow(content, y, L["地图图钉层级"], {
+            { "above", L["Questie 之上"] },
+            { "below", L["Questie 之下"] },
+        },
+            function() return wpCfg().layer end,
+            function(v) M.SetPinsLayer(v) end)
+        syncers[#syncers + 1] = function() row:sync() end
     end
     f.syncAll = function()
         for _, fn in ipairs(syncers) do fn() end
@@ -5537,5 +5892,531 @@ end
 M.FloorName = FloorName
 M.PaintBossPin = bpPaint
 M.BossPinDisplay = bpDisp
+
+local MC = {}
+ns.MapCalib = MC
+MC.__started = false
+MC.__calibOn = false
+
+local function cdet(a, b, c, d, e, f, g, h, i)
+    return a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g)
+end
+
+local function csolve(a, b, c, d, e, f, g, h, i, j, k, l)
+    local D = cdet(a, b, c, d, e, f, g, h, i)
+    if D == 0 or D ~= D then return end
+    local x = cdet(j, b, c, k, e, f, l, h, i) / D
+    local y = cdet(a, j, c, d, k, f, g, l, i) / D
+    local z = cdet(a, b, j, d, e, k, g, h, l) / D
+    return x, y, z
+end
+
+local function calibStore()
+    local db = DungeonsForeverDB
+    if type(db) ~= "table" then return end
+    if type(db.mapCalib) ~= "table" then db.mapCalib = {} end
+    return db.mapCalib
+end
+
+local function calibKey(id, floor)
+    return tostring(id) .. "|" .. tostring(floor)
+end
+
+MC.DATA = {
+    ["stratholme_service|2"] = { a = -4.3268145184139e-05, b = -0.00095151775297313, c = -2.6187947927705, d = -0.0013947742530947, e = -5.0400859182148e-05, f = 5.6577199267647 },
+}
+
+function MC.Get(id, floor)
+    local key = calibKey(id, floor)
+    local db = DungeonsForeverDB
+    local regs = db and db.mapRegions and db.mapRegions[key]
+    if type(regs) == "table" then
+        local force = db and db.mapRegionForce and db.mapRegionForce[key]
+        if type(force) == "number" and regs[force] then return regs[force] end
+        local tags = db and db.mapAreaTags and db.mapAreaTags[key]
+        if type(tags) == "table" then
+            local tx, ty = MC.World()
+            local tz
+            local DNp = ns.PathLocator
+            if DNp and DNp.IsRunning and DNp.IsRunning() then local _, _, z0 = DNp.Get(); tz = z0 end
+            if tx then
+                local bt, bd
+                for i = 1, #tags do
+                    local g = tags[i]
+                    if type(g.x) == "number" then
+                        local dx, dy = tx - g.x, ty - g.y
+                        local d = dx * dx + dy * dy
+                        if tz and type(g.z) == "number" then local dz = tz - g.z; d = d + dz * dz * 4 end
+                        if not bd or d < bd then bd = d; bt = g end
+                    end
+                end
+                if bt and type(bt.n) == "number" and regs[bt.n] then return regs[bt.n] end
+            end
+        end
+        local best, bd
+        local wx, wy = MC.World()
+        for n, r in pairs(regs) do
+            if type(n) == "number" and type(r) == "table" and r.a then
+                if wx and r.minx and wx >= r.minx and wx <= r.maxx and wy >= r.miny and wy <= r.maxy then return r end
+                if wx then
+                    local dx, dy = wx - (r.cx or 0), wy - (r.cy or 0)
+                    local d = dx * dx + dy * dy
+                    if not bd or d < bd then bd = d; best = r end
+                elseif not best then best = r end
+            end
+        end
+        if best then return best end
+    end
+    local t = calibStore()
+    if t and t[key] then return t[key] end
+    if MC.DATA then return MC.DATA[key] end
+end
+
+function MC.Save(id, floor, aff)
+    local t = calibStore()
+    if not t then return end
+    t[calibKey(id, floor)] = aff
+end
+
+function MC.Clear(id, floor)
+    local key = calibKey(id, floor)
+    local t = calibStore()
+    if t then t[key] = nil end
+    local db = DungeonsForeverDB
+    if type(db) == "table" then
+        if type(db.mapRegions) == "table" then db.mapRegions[key] = nil end
+        if type(db.mapAreaTags) == "table" then db.mapAreaTags[key] = nil end
+        if type(db.mapRegionForce) == "table" then db.mapRegionForce[key] = nil end
+    end
+end
+
+function MC.Solve(pts)
+    if type(pts) ~= "table" or #pts < 3 then return end
+    local sxx, sxy, sx, syy, sy, n = 0, 0, 0, 0, 0, #pts
+    local tx, ty, t1, ux, uy, u1 = 0, 0, 0, 0, 0, 0
+    for i = 1, #pts do
+        local p = pts[i]
+        sxx = sxx + p.wx * p.wx
+        sxy = sxy + p.wx * p.wy
+        sx = sx + p.wx
+        syy = syy + p.wy * p.wy
+        sy = sy + p.wy
+        tx = tx + p.wx * p.px
+        ty = ty + p.wy * p.px
+        t1 = t1 + p.px
+        ux = ux + p.wx * p.py
+        uy = uy + p.wy * p.py
+        u1 = u1 + p.py
+    end
+    local A, B, C = csolve(sxx, sxy, sx, sxy, syy, sy, sx, sy, n, tx, ty, t1)
+    local D, E, F = csolve(sxx, sxy, sx, sxy, syy, sy, sx, sy, n, ux, uy, u1)
+    if not A or not D then return end
+    return { a = A, b = B, c = C, d = D, e = E, f = F }
+end
+
+function MC.Apply(aff, wx, wy)
+    if type(aff) ~= "table" then return end
+    return aff.a * wx + aff.b * wy + aff.c, aff.d * wx + aff.e * wy + aff.f
+end
+
+local function instanceID()
+    if type(IsInInstance) == "function" and not IsInInstance() then return end
+    if type(GetInstanceInfo) ~= "function" then return end
+    local ok, r1, r2, r3, r4, r5, r6, r7, id = pcall(GetInstanceInfo)
+    if ok then return tonumber(id) end
+end
+
+function MC.World()
+    local DN = ns.PathLocator
+    if not (DN and DN.IsRunning and DN.IsRunning()) then return end
+    local x, y, z, h, age = DN.Get()
+    if type(x) == "number" and (not age or age < 2) then return x, y end
+end
+
+function MC.InInstance()
+    return instanceID() ~= nil
+end
+
+function MC.LocationEnabled()
+    local db = DungeonsForeverDB
+    return type(db) == "table" and db.mapLocOn ~= false
+end
+
+function MC.CurrentSlug()
+    local id = instanceID()
+    if not id then return end
+    local W = ns.SubzoneWing
+    local bySub
+    if type(W) == "table" and type(W[id]) == "table" then
+        local t = W[id]
+        local st = (type(GetSubZoneText) == "function") and GetSubZoneText() or nil
+        local zn = (type(GetMinimapZoneText) == "function") and GetMinimapZoneText() or nil
+        if st and t[st] then bySub = t[st] elseif zn and t[zn] then bySub = t[zn] end
+    end
+    local db = DungeonsForeverDB
+    local list = (type(db) == "table" and db.mapZones) and db.mapZones[id]
+    local DN = ns.PathLocator
+    if bySub and type(list) == "table" and DN and DN.IsRunning and DN.IsRunning() then
+        local x, y, z, h, age = DN.Get()
+        if type(x) == "number" and (not age or age < 2) then
+            local bd, bestSlug, dSelf
+            for i = 1, #list do
+                local s = list[i]
+                if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                    local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                    local dd = dx * dx + dy * dy + dz * dz
+                    if not bd or dd < bd then bd = dd; bestSlug = s.slug end
+                    if s.slug == bySub and (not dSelf or dd < dSelf) then dSelf = dd end
+                end
+            end
+            if bestSlug and dSelf and math.sqrt(bd) < math.sqrt(dSelf) - 12 then return bestSlug end
+        end
+    end
+    return bySub
+end
+
+function MC.Keep(on)
+    local DN = ns.PathLocator
+    if not DN then return end
+    if on then
+        local id = instanceID()
+        if id and DN.Available and DN.Available() and not DN.IsRunning() then
+            if pcall(DN.Start, id) then MC.__started = true end
+        end
+    elseif MC.__started then
+        if DN.IsRunning and DN.IsRunning() then pcall(DN.Stop) end
+        MC.__started = false
+    end
+end
+
+local cpts = {}
+
+function MC.TrySolve()
+    if #cpts < 3 then return end
+    local aff = MC.Solve(cpts)
+    if not aff then
+        print(L["|cffff8080[DF]|r 三点太接近/共线，解不出，请换更分散的点再 add"])
+        return
+    end
+    local minx, maxx, miny, maxy = 1, 0, 1, 0
+    for i = 1, #cpts do
+        local p = cpts[i]
+        if p.px < minx then minx = p.px end
+        if p.px > maxx then maxx = p.px end
+        if p.py < miny then miny = p.py end
+        if p.py > maxy then maxy = p.py end
+    end
+    local w, h = maxx - minx, maxy - miny
+    local mc = math.max(math.abs(aff.a), math.abs(aff.b), math.abs(aff.d), math.abs(aff.e))
+    if w < 0.15 or h < 0.15 or mc > 0.02 then
+        print(string.format(L["|cffff8080[DF]|r 这些点太集中/共线（横跨 %.0f%%、纵跨 %.0f%%），解出来会偏，先不保存。请走到横向和纵向都更远的位置继续 /dfpos add。"], w * 100, h * 100))
+        return
+    end
+    if MC.__calibRegion then
+        local key = calibKey(MC.__calibId, MC.__calibFloor)
+        local db = DungeonsForeverDB
+        if type(db) == "table" then
+            db.mapRegions = db.mapRegions or {}
+            local regs = db.mapRegions[key]
+            if type(regs) ~= "table" then regs = {}; db.mapRegions[key] = regs end
+            local minx, maxx, miny, maxy = cpts[1].wx, cpts[1].wx, cpts[1].wy, cpts[1].wy
+            local sx, sy = 0, 0
+            for i = 1, #cpts do
+                local pp = cpts[i]
+                if pp.wx < minx then minx = pp.wx end
+                if pp.wx > maxx then maxx = pp.wx end
+                if pp.wy < miny then miny = pp.wy end
+                if pp.wy > maxy then maxy = pp.wy end
+                sx = sx + pp.wx; sy = sy + pp.wy
+            end
+            local slot = MC.__calibSlot
+            if type(slot) ~= "number" then slot = 1; while regs[slot] do slot = slot + 1 end end
+            regs[slot] = { a = aff.a, b = aff.b, c = aff.c, d = aff.d, e = aff.e, f = aff.f, cx = sx / #cpts, cy = sy / #cpts, minx = minx, maxx = maxx, miny = miny, maxy = maxy }
+            MC.__calibOn = false
+            MC.__calibRegion = false
+            MC.__calibSlot = nil
+            print(string.format(L["|cff46bf72[DF]|r 第 %d 区标定已保存（%d 点）。按所在区域自动选标定。"], slot, #cpts))
+            return true
+        end
+    end
+    MC.Save(MC.__calibId, MC.__calibFloor, aff)
+    MC.__calibOn = false
+    print(string.format(L["|cff46bf72[DF]|r 标定完成并已保存（%d 点，横跨 %.0f%% 纵跨 %.0f%%）。/dfpos on 显示绿点。"], #cpts, w * 100, h * 100))
+    return true
+end
+
+function MC.Begin()
+    local MP = ns.MapPlayer
+    local v = MP and MP.ActiveView and MP.ActiveView()
+    if not v then
+        print(L["|cffff8080[DF]|r 先打开副本地图（在副本内）再标定"])
+        return
+    end
+    if not MC.InInstance() then
+        print(L["|cffff8080[DF]|r 你当前不在副本内，无法标定"])
+        return
+    end
+    local cur = MC.CurrentSlug()
+    if cur and v.__mpId ~= cur then
+        print(L["|cffff8080[DF]|r 当前显示的不是你所在副本的图（应为本图："] .. tostring(cur) .. L["）"])
+        return
+    end
+    cpts = {}
+    MC.__calibOn = true
+    MC.__calibRegion = false
+    MC.__calibId, MC.__calibFloor = v.__mpId, v.__mpFloor
+    MC.Keep(true)
+    print(L["|cff46bf72[DF]|r 标定开始："] .. tostring(v.__mpId) .. L[" 第 "] .. tostring(v.__mpFloor) .. L[" 层"])
+    print(L["走到 Boss 附近，在地图上点选该 Boss 图标（选中会变大），再输入 /dfpos add；换 3 个分散的 Boss（横向、纵向都要拉开，别排成一条线）。点太挤会提示不保存。"])
+end
+
+function MC.Add()
+    if not MC.__calibOn then
+        print(L["|cffff8080[DF]|r 先 /dfpos cal 开始标定"])
+        return
+    end
+    local MP = ns.MapPlayer
+    local v = MP and MP.ActiveView and MP.ActiveView()
+    local id = (v and v.__mpId) or MC.__calibId
+    local floor = (v and v.__mpFloor) or MC.__calibFloor
+    if id ~= MC.__calibId then
+        print(L["|cffff8080[DF]|r 当前显示的不是标定开始的图，请 /dfpos cal 重新开始"])
+        return
+    end
+    if #cpts > 0 and floor ~= MC.__calibFloor then
+        print(L["|cffff8080[DF]|r 点数要标在同一层：当前第 "] .. tostring(floor) .. L[" 层，已记录第 "] .. tostring(MC.__calibFloor) .. L[" 层，请切回该层再 add"])
+        return
+    end
+    local px, py, pname
+    local pins = M.PinsFor and M.PinsFor(id, floor)
+    local sel = M.detailEn
+    if sel and type(pins) == "table" then
+        for i = 1, #pins do
+            local p = pins[i]
+            if p.en == sel then
+                px, py, pname = p.left / 100, p.top / 100, (p.zh or p.en)
+                break
+            end
+        end
+    end
+    if not px then
+        local nm = UnitName("target")
+        local cid = (type(UnitCreatureID) == "function") and UnitCreatureID("target") or nil
+        local function sec(vv) return type(_G.issecretvalue) == "function" and _G.issecretvalue(vv) or false end
+        if sec(nm) then nm = nil end
+        if sec(cid) then cid = nil end
+        if type(pins) == "table" then
+            if cid then
+                for i = 1, #pins do
+                    local p = pins[i]
+                    if p.npc and p.npc ~= "" and tonumber(p.npc) == cid then
+                        px, py, pname = p.left / 100, p.top / 100, (p.zh or p.en)
+                        break
+                    end
+                end
+            end
+            if not px and nm and type(nm) == "string" then
+                for i = 1, #pins do
+                    local p = pins[i]
+                    if (p.zh and p.zh == nm) or (p.en and p.en == nm) then
+                        px, py, pname = p.left / 100, p.top / 100, (p.zh or p.en)
+                        break
+                    end
+                end
+            end
+        end
+    end
+    if not px then
+        print(L["|cffff8080[DF]|r 先在地图上点选一个 Boss 图标（让它变大/选中），再 /dfpos add"])
+        return
+    end
+    MC.__calibFloor = floor
+    local wx, wy = MC.World()
+    if not wx then
+        print(L["|cffff8080[DF]|r 世界定位还没就绪，稍等 1-2 秒再 /dfpos add"])
+        return
+    end
+    cpts[#cpts + 1] = { px = px, py = py, wx = wx, wy = wy }
+    print(string.format(L["|cff46bf72[DF]|r 记录 %d/3：%s  图 %.1f%%,%.1f%%  世界 %.1f,%.1f"], #cpts, tostring(pname or "?"), px * 100, py * 100, wx, wy))
+    MC.TrySolve()
+end
+
+local calibOverlay
+
+local function destroyOverlay()
+    local ov = calibOverlay
+    calibOverlay = nil
+    if not ov then return end
+    ov:Hide()
+    ov:ClearAllPoints()
+    ov:SetParent(UIParent)
+end
+
+local function overlayClick()
+    local ov = calibOverlay
+    local canvas = ov and ov.__canvas
+    if not canvas then return end
+    local cx, cy = GetCursorPosition()
+    if type(cx) ~= "number" or type(cy) ~= "number" then return end
+    if type(_G.issecretvalue) == "function" and (_G.issecretvalue(cx) or _G.issecretvalue(cy)) then return end
+    local us = (UIParent and UIParent.GetEffectiveScale and UIParent:GetEffectiveScale()) or 1
+    if not us or us <= 0 then us = 1 end
+    cx, cy = cx / us, cy / us
+    local left, right, top, bottom = canvas:GetLeft(), canvas:GetRight(), canvas:GetTop(), canvas:GetBottom()
+    if not (left and right and top and bottom and right ~= left and top ~= bottom) then return end
+    local px = (cx - left) / (right - left)
+    local py = (top - cy) / (top - bottom)
+    if px < 0 then px = 0 elseif px > 1 then px = 1 end
+    if py < 0 then py = 0 elseif py > 1 then py = 1 end
+    local wx, wy = MC.World()
+    if not wx then
+        print(L["|cffff8080[DF]|r 世界定位还没就绪，稍等一下再点"])
+        return
+    end
+    cpts[#cpts + 1] = { px = px, py = py, wx = wx, wy = wy }
+    print(string.format(L["|cff46bf72[DF]|r 记录 %d/3：图 %.1f%%,%.1f%%  世界 %.1f,%.1f"], #cpts, px * 100, py * 100, wx, wy))
+    if #cpts >= 3 and MC.TrySolve() then destroyOverlay() end
+end
+
+function MC.ClickStart()
+    local MP = ns.MapPlayer
+    local v = MP and MP.ActiveView and MP.ActiveView()
+    if not v then print(L["|cffff8080[DF]|r 先打开副本地图再点标定"]) return end
+    if not MC.InInstance() then print(L["|cffff8080[DF]|r 你当前不在副本内，无法标定"]) return end
+    local cur = MC.CurrentSlug()
+    if cur and v.__mpId ~= cur then print(L["|cffff8080[DF]|r 当前显示的不是你所在副本的图（应为本图："] .. tostring(cur) .. L["）"]) return end
+    cpts = {}
+    MC.__calibOn = true
+    MC.__calibRegion = false
+    MC.__calibId, MC.__calibFloor = v.__mpId, v.__mpFloor
+    MC.Keep(true)
+    destroyOverlay()
+    local canvas = v.canvas
+    local ov = CreateFrame("Button", nil, canvas)
+    ov:SetAllPoints(canvas)
+    ov:SetFrameLevel((canvas:GetFrameLevel() or 1) + 40)
+    ov:EnableMouse(true)
+    ov:RegisterForClicks("LeftButtonUp")
+    ov.__canvas = canvas
+    ov:SetScript("OnClick", overlayClick)
+    ov:Show()
+    calibOverlay = ov
+    print(L["|cff46bf72[DF]|r 点击标定："] .. tostring(v.__mpId) .. L[" 第 "] .. tostring(v.__mpFloor) .. L[" 层"])
+    print(L["站到一个你能在图上认出的位置，在地图上点一下；换 3 个不同位置各点一次。"])
+end
+
+function MC.Stop()
+    MC.__calibOn = false
+    MC.__calibRegion = false
+    cpts = {}
+    destroyOverlay()
+    MC.Keep(false)
+    print(L["|cff46bf72[DF]|r 标定已停止"])
+end
+
+function MC.Info()
+    local MP = ns.MapPlayer
+    local v = MP and MP.ActiveView and MP.ActiveView()
+    if not v then print(L["|cff46bf72[DF]|r 没有打开的副本图"]) return end
+    local aff = MC.Get(v.__mpId, v.__mpFloor)
+    local wx, wy = MC.World()
+    print(string.format(L["|cff46bf72[DF]|r 图=%s 层=%s 已标定=%s 开关=%s 世界=%s,%s"], tostring(v.__mpId), tostring(v.__mpFloor), tostring(aff ~= nil), tostring(MC.LocationEnabled()), tostring(wx), tostring(wy)))
+    local DNz = ns.PathLocator
+    if DNz and DNz.IsRunning and DNz.IsRunning() then
+        local zx, zy, zz = DNz.Get()
+        print(string.format(L["|cff46bf72[DF]|r 定位z=%s"], tostring(zz)))
+    end
+end
+
+SLASH_DFPOS1 = "/dfpos"
+SlashCmdList["DFPOS"] = function(msg)
+    msg = (msg or ""):lower():gsub("%s+", "")
+    if msg == "" or msg == "cal" then MC.Begin()
+    elseif msg == "add" then MC.Add()
+    elseif msg == "click" then MC.ClickStart()
+    elseif msg == "click2" or msg == "clickregion" or msg:match("^click2%d$") then
+        local slot = tonumber(msg:match("(%d)$"))
+        MC.ClickStart()
+        if MC.__calibOn then
+            MC.__calibRegion = true
+            MC.__calibSlot = slot
+            print(L["|cff46bf72[DF]|r 分区点击标定"] .. (slot and (L["（第"] .. slot .. L["区）"]) or "") .. L["：站到目标区域，在这张图上点 3 个不同位置。"])
+        end
+    elseif msg == "cal2" or msg == "region" or msg:match("^cal2%d$") or msg:match("^region%d$") then
+        local slot = tonumber(msg:match("(%d)$"))
+        MC.Begin()
+        if MC.__calibOn then
+            MC.__calibRegion = true
+            MC.__calibSlot = slot
+            print(L["|cff46bf72[DF]|r 分区标定"] .. (slot and (L["（第"] .. slot .. L["区）"]) or "") .. L["：站到目标区域，点选 3 个分散 Boss 各 /dfpos add。"])
+        end
+    elseif msg == "rgnauto" then
+        local MP = ns.MapPlayer
+        local v = MP and MP.ActiveView and MP.ActiveView()
+        local db = DungeonsForeverDB
+        if v and type(db) == "table" then
+            db.mapRegionForce = db.mapRegionForce or {}
+            db.mapRegionForce[tostring(v.__mpId) .. "|" .. tostring(v.__mpFloor)] = nil
+            print(L["|cff46bf72[DF]|r 分区：自动(按位置)"])
+        end
+    elseif msg:match("^rgn%d+$") then
+        local n = tonumber(msg:match("(%d+)$"))
+        local MP = ns.MapPlayer
+        local v = MP and MP.ActiveView and MP.ActiveView()
+        local db = DungeonsForeverDB
+        if v and n and type(db) == "table" then
+            db.mapRegionForce = db.mapRegionForce or {}
+            db.mapRegionForce[tostring(v.__mpId) .. "|" .. tostring(v.__mpFloor)] = n
+            print(L["|cff46bf72[DF]|r 已强制使用第 "] .. n .. L[" 区标定（/dfpos rgnauto 恢复自动）"])
+        end
+    elseif msg:match("^area%d+$") then
+        local n = tonumber(msg:match("(%d+)$"))
+        local MP = ns.MapPlayer
+        local v = MP and MP.ActiveView and MP.ActiveView()
+        local wx, wy = MC.World()
+        local db = DungeonsForeverDB
+        if v and wx and n and type(db) == "table" then
+            local key = tostring(v.__mpId) .. "|" .. tostring(v.__mpFloor)
+            db.mapAreaTags = db.mapAreaTags or {}
+            local t = db.mapAreaTags[key]
+            if type(t) ~= "table" then t = {}; db.mapAreaTags[key] = t end
+            local zz
+            local DN = ns.PathLocator
+            if DN and DN.IsRunning and DN.IsRunning() then local _, _, z0 = DN.Get(); zz = z0 end
+            t[#t + 1] = { x = wx, y = wy, z = zz, n = n }
+            print(L["|cff46bf72[DF]|r 已标记此处用第 "] .. n .. L[" 区坐标（本图共 "] .. #t .. L[" 处标记）"])
+        else
+            print(L["|cffffff80[DF]|r 需要副本内、地图已打开、定位就绪"])
+        end
+    elseif msg == "stop" then MC.Stop()
+    elseif msg == "on" then
+        local db = DungeonsForeverDB
+        if type(db) == "table" then db.mapLocOn = true end
+        local MP = ns.MapPlayer
+        local v = MP and MP.ActiveView and MP.ActiveView()
+        if v and not MC.Get(v.__mpId, v.__mpFloor) then
+            print(L["|cffffb84d[DF]|r 当前图还没标定，绿点不会显示。先 /dfpos cal，走到 Boss 附近点选其图标再 /dfpos add，共 3 个。"])
+        else
+            print(L["|cff46bf72[DF]|r 副本地图定位：开（会占用导航箭头）"])
+        end
+    elseif msg == "off" then
+        local db = DungeonsForeverDB
+        if type(db) == "table" then db.mapLocOn = false end
+        MC.Keep(false)
+        print(L["|cff46bf72[DF]|r 副本地图定位：关"])
+    elseif msg == "help" then
+        print(L["|cff46bf72[DF]|r 副本地图定位命令："])
+        print(L["  /dfpos cal  开始标定（副本内，用当前这张图）"])
+        print(L["  走到 Boss 附近 -> 点地图上的 Boss 图标选中 -> /dfpos add ，换 3 个分散 Boss"])
+        print(L["  /dfpos click  备用：直接在地图上点你所在位置 3 次"])
+        print(L["  /dfpos on | off  开关实时绿点（占用导航箭头）"])
+        print("  /dfpos info | clear | stop")
+    elseif msg == "clear" then
+        local MP = ns.MapPlayer
+        local v = MP and MP.ActiveView and MP.ActiveView()
+        if v then MC.Clear(v.__mpId, v.__mpFloor) end
+        print(L["|cff46bf72[DF]|r 已清除当前图标定"])
+    else MC.Info() end
+end
 
 if ns.Init then ns.Init(function() M.LoadMapState() end) end

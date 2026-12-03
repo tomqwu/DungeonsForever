@@ -424,7 +424,7 @@ local function showSettingsMenu(btn)
     if not (ns.hui and ns.hui.ShowMenu) then return end
     local s = M.MapStore and M.MapStore()
     local cur = math.floor(((MW.winScale or 1) * 100) + 0.5)
-    ns.hui.ShowMenu({
+    local items = {
         {
             text = L["原生皮肤"],
             checked = MW.SkinMode() == "native",
@@ -468,6 +468,14 @@ local function showSettingsMenu(btn)
             text = L["界面缩放小"],
             func = function()
                 applyScale((MW.winScale or 1) - 0.05, true)
+                showSettingsMenu(btn)
+            end,
+        },
+        {
+            text = format(L["自身圆点大小：%d"], (ns.MapPlayer and ns.MapPlayer.Size and ns.MapPlayer.Size()) or 26),
+            color = "|cffe0c060",
+            func = function()
+                if ns.MapPlayer and ns.MapPlayer.CycleSize then ns.MapPlayer.CycleSize() end
                 showSettingsMenu(btn)
             end,
         },
@@ -533,7 +541,15 @@ local function showSettingsMenu(btn)
                 showSettingsMenu(btn)
             end,
         },
-    }, { owner = btn, anchor = btn })
+    }
+    local Mx = ns.MapModule
+    if Mx and Mx.RouteSetItems then
+        local extra = Mx.RouteSetItems(function() showSettingsMenu(btn) end)
+        if extra then
+            for i = 1, #extra do items[#items + 1] = extra[i] end
+        end
+    end
+    ns.hui.ShowMenu(items, { owner = btn, anchor = btn })
 end
 
 local function showDungeonMenu(btn)
@@ -570,7 +586,7 @@ end
 
 local function backToNative()
     local s = M.MapStore and M.MapStore()
-    local wantMini = (not s or s.closeToMini ~= false) and MW.curId
+    local wantMini = (not s or s.closeToMini ~= false) and not MW.miniSkip and MW.curId
         and R and R.hasArt and R.hasArt(MW.curId)
     if wantMini and win and win:IsShown() then
         MW.MiniOpen()
@@ -700,6 +716,7 @@ local function ensure()
             MW.curLayer = i2
             applyScale(MW.winScale or 1)
             MW.Sync()
+            if MW.StartManualHold then MW.StartManualHold() end
         end)
         bt:Hide()
         fb[i] = bt
@@ -713,7 +730,7 @@ local function ensure()
     end
     cb:SetScript("OnClick", function()
         local s = M.MapStore and M.MapStore()
-        if (not s or s.closeToMini ~= false) and MW.curId and R.hasArt(MW.curId) then
+        if (not s or s.closeToMini ~= false) and not MW.miniSkip and MW.curId and R.hasArt(MW.curId) then
             MW.MiniOpen()
             return
         end
@@ -822,6 +839,7 @@ local function ensure()
             MW.curLayer = i2
             applyScale(MW.winScale or 1)
             MW.Sync()
+            if MW.StartManualHold then MW.StartManualHold() end
         end)
         bt:Hide()
         hfb[i] = bt
@@ -839,7 +857,7 @@ local function ensure()
     hct:SetVertexColor(GLYPH, GLYPH, GLYPH)
     hcb:SetScript("OnClick", function()
         local s = M.MapStore and M.MapStore()
-        if (not s or s.closeToMini ~= false) and MW.curId and R.hasArt(MW.curId) then
+        if (not s or s.closeToMini ~= false) and not MW.miniSkip and MW.curId and R.hasArt(MW.curId) then
             MW.MiniOpen()
             return
         end
@@ -953,6 +971,7 @@ local function ensure()
     stage:SetClipsChildren(true)
     stage:Show()
     v.stage = stage
+    MW.winStage = stage
 
     local sideBg = CreateFrame("Frame", nil, v)
     sideBg:SetSize(SIDE_W, MAP_H)
@@ -1034,7 +1053,8 @@ local function ensure()
         MW.Sync()
     end)
 
-    applyScale(sv0 or 1.0)
+    local store = M.MapStore and M.MapStore()
+    applyScale((store and tonumber(store.mapWinScale)) or 1.0)
 
     if WorldMapFrame and WorldMapFrame.HookScript and not MW.__wmHideHook then
         MW.__wmHideHook = true
@@ -1294,6 +1314,10 @@ layoutMini = function()
         mview.pins:SetPoint("TOPLEFT", mview.canvas, "TOPLEFT", 0, 0)
         mview.pins:SetSize(zw, zh)
     end
+    if mini.skipBtn then
+        local need = (mini.skipBtn:GetWidth() or 88) + 56
+        mini.skipBtn:SetShown(w >= need)
+    end
 end
 
 local function miniDragUpdate(self)
@@ -1393,6 +1417,7 @@ local function syncWingBar()
                 if ns.MapZoom then ns.MapZoom.Reset() end
                 MW.MiniSync(true)
                 syncWingBar()
+                if MW.StartManualHold then MW.StartManualHold() end
             end)
             btns[i] = bt
         end
@@ -1450,6 +1475,7 @@ local function syncMiniFloorBar()
                 MW.curLayer = i2
                 MW.MiniSync(true)
                 syncMiniFloorBar()
+                if MW.StartManualHold then MW.StartManualHold() end
             end)
             btns[i] = bt
         end
@@ -1535,6 +1561,7 @@ local function ensureMini()
     stage:SetClipsChildren(true)
     stage:Show()
     mview.stage = stage
+    MW.miniStage = stage
 
     local content = buildMapContent(stage)
     for kk, vv in pairs(content) do mview[kk] = vv end
@@ -1669,6 +1696,27 @@ local function ensureMini()
     end)
     mini.xbtn = xbtn
 
+    local sbtn = CreateFrame("Button", nil, mf, "BackdropTemplate")
+    sbtn:SetSize(88, 24)
+    sbtn:SetPoint("RIGHT", xbtn, "LEFT", -6, 0)
+    sbtn:SetFrameLevel(mf:GetFrameLevel() + 12)
+    if ns.hui and ns.hui.SkinButton then pcall(ns.hui.SkinButton, sbtn) end
+    local sfs = sbtn:CreateFontString(nil, "OVERLAY")
+    sfs:SetFont(ns.FONT, 14, "")
+    sfs:SetPoint("CENTER", sbtn, "CENTER", 0, 0)
+    sfs:SetJustifyH("CENTER")
+    sfs:SetText(L["本次不提醒"])
+    sbtn:SetFontString(sfs)
+    local sw = sfs:GetStringWidth() + 18
+    if sw < 72 then sw = 72 end
+    sbtn:SetWidth(sw)
+    sbtn:SetScript("OnClick", function()
+        MW.miniSkip = true
+        MW.miniClosed = true
+        if mini then mini:Hide() end
+    end)
+    mini.skipBtn = sbtn
+
     mv:SetScript("OnUpdate", function(self, dt)
         self.__t = (self.__t or 0) + dt
         if self.__t < 0.5 then return end
@@ -1792,6 +1840,7 @@ function MW.MiniOpen()
 end
 
 function MW.SubzoneLayerFor(id)
+    if id == "lower_blackrock_spire" or id == "upper_blackrock_spire" then return nil end
     local Wm = ns.MapWorldModule
     if not (Wm and Wm.SubzoneLayerFor) then return nil end
     local ok, idx = pcall(Wm.SubzoneLayerFor, id)
@@ -1838,6 +1887,7 @@ function MW.Retarget(id, layer)
 end
 
 function MW.MiniAuto(id, layer)
+    if MW.miniSkip then return end
     if MW.miniClosed then return end
     local sa = M.MapStore and M.MapStore()
     if sa and sa.autoMini == false then return end
@@ -1900,6 +1950,7 @@ function MW.TodoCard()
                 sub = d and d.name or id,
                 icon = tex,
                 slug = id,
+                cfgKey = "mapCard",
                 jump = function()
                     MW.Open(id)
                     return true
@@ -1975,6 +2026,7 @@ function MW.Open(id, layer)
     if mini and mini:IsShown() then mini:Hide() end
     MW.miniClosed = nil
     if MW.curId ~= id then MW.subFollow = true end
+    if not layer then MW.subFollow = true end
     MW.curId = id
     local Wm = ns.MapWorldModule
     if Wm then
@@ -1986,7 +2038,8 @@ function MW.Open(id, layer)
     local d = Rl.detailOf(id)
     if d then M.curD = d end
     local e = M.EntryLayer(id)
-    MW.curLayer = layer or e or 1
+    local sl = MW.SubzoneLayerFor(id)
+    MW.curLayer = layer or sl or e or 1
     if ns.MapZoom then ns.MapZoom.Reset() end
     applyScale(MW.winScale or 1)
     M.sideTask = nil
@@ -2046,7 +2099,7 @@ if type(hooksecurefunc) == "function" then
             return
         end
         if MW.Visible() then
-            local toMini = (not s or s.closeToMini ~= false) and (MW.curId ~= nil)
+            local toMini = (not s or s.closeToMini ~= false) and not MW.miniSkip and (MW.curId ~= nil)
             if not inCombat then hideNativeSoon() end
             if toMini then
                 MW.MiniOpen()
@@ -2061,24 +2114,9 @@ if type(hooksecurefunc) == "function" then
             local cok, cands = pcall(Wm.ResolveCandidates)
             if not (cok and type(cands) == "table" and #cands > 0) then return end
             if not inCombat then hideNativeSoon() end
-            if #cands == 1 then
-                MW.Open(cands[1].id)
-                if inCombat and win and win:IsShown() then win:Raise() end
-                return
-            end
-            if ns.hui and ns.hui.ShowMenu then
-                local items = {}
-                for i = 1, #cands do
-                    items[#items + 1] = {
-                        text = cands[i].name,
-                        func = function()
-                            MW.Open(cands[i].id)
-                            if inCombat and win and win:IsShown() then win:Raise() end
-                        end,
-                    }
-                end
-                ns.hui.ShowMenu(items, { owner = WorldMapFrame or UIParent, anchor = WorldMapFrame or UIParent })
-            end
+            MW.Open(cands[1].id)
+            if Wm.NoteInstPick then pcall(Wm.NoteInstPick, cands[1].id) end
+            if inCombat and win and win:IsShown() then win:Raise() end
             return
         end
         if not inCombat then hideNativeSoon() end
@@ -2102,6 +2140,7 @@ zoneDriver:SetScript("OnEvent", function(_, ev)
         if mini and mini:IsShown() then mini:Hide() end
     end
     if not IsInInstance() then return end
+    if MW.holdT and GetTime() < MW.holdT then return end
     C_Timer.After(1.2, function()
         local Wm = ns.MapWorldModule
         if not (Wm and Wm.Resolve) then return end
@@ -2173,3 +2212,625 @@ SlashCmdList["DFMAP"] = function(msg)
     end
     MW.Open(id)
 end
+
+local function __DMCoord()
+    local function ddb()
+        local d = rawget(_G, "DungeonsForeverDB")
+        if type(d) ~= "table" then return nil end
+        return d
+    end
+    local function curInstID()
+        if type(GetInstanceInfo) ~= "function" then return nil end
+        local ok, a, b, c, d, e, f, g, id = pcall(GetInstanceInfo)
+        if ok and type(id) == "number" then return id end
+        return nil
+    end
+    local function curXYZ()
+        local DN = ns.PathLocator
+        if not (DN and DN.IsRunning and DN.IsRunning()) then return nil end
+        local x, y, z, h, age = DN.Get()
+        if type(x) ~= "number" or type(y) ~= "number" or type(z) ~= "number" then return nil end
+        if age and age > 2 then return nil end
+        return x, y, z
+    end
+    local function floorLayer(slug, floor)
+        if not (slug and floor) then return nil end
+        local layers = M.LayersFor and M.LayersFor(slug)
+        if type(layers) == "table" then
+            for i = 1, #layers do
+                if M.FloorNumAt and M.FloorNumAt(slug, i) == floor then return i end
+            end
+        end
+        return floor
+    end
+    local function nearest(iid, x, y, z)
+        local dbv = ddb()
+        local list = dbv and dbv.mapZones and dbv.mapZones[iid]
+        if type(list) ~= "table" or #list == 0 then return nil end
+        local best, bd
+        for i = 1, #list do
+            local s = list[i]
+            if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                local dd = dx * dx + dy * dy + dz * dz
+                if not bd or dd < bd then bd = dd; best = s end
+            end
+        end
+        if best then return best, math.sqrt(bd) end
+    end
+    local DM_ZRULE = {
+        dire_maul_west = { lower = 2, upper = 3, prison = 4, zMid = -4, zTol = 6, xyR = 60 },
+    }
+    local DM_ZFLOOR = {
+        city_of_dalaran = { low = 2, high = 1, z = 85, deep = 82 },
+    }
+    local DM_ZLADDER = {
+        gnomeregan = {
+            { floor = 1, minZ = -195 },
+            { floor = 2, minZ = -252 },
+            { floor = 3, minZ = -278 },
+            { floor = 4, minZ = -1e9 },
+        },
+        sunken_temple = {
+            { floor = 1, minZ = -109 },
+            { floor = 2, minZ = -140 },
+            { floor = 3, minZ = -1e9 },
+        },
+        lower_blackrock_spire = {
+            { floor = 6, minZ = 72.03 },
+            { floor = 5, minZ = 64.38 },
+            { floor = 4, minZ = 36.12 },
+            { floor = 3, minZ = 20.81 },
+            { floor = 2, minZ = 2.1 },
+            { floor = 1, minZ = -1e9 },
+        },
+    }
+    local DM_ZENTRANCE = {
+        lower_blackrock_spire = { floor = 9 },
+    }
+    local function sewerSubzone()
+        local st = (type(GetSubZoneText) == "function" and GetSubZoneText()) or ""
+        local low = st:lower()
+        return low:find("下水道", 1, true) or low:find("underbelly", 1, true) or low:find("sewer", 1, true)
+    end
+    local function resolveFloor(iid, x, y, z, best)
+        if not best then return nil end
+        local rule = DM_ZRULE[best.slug]
+        if not rule then return best.slug, best.floor end
+        local dbv = ddb()
+        local list = dbv and dbv.mapZones and dbv.mapZones[iid]
+        if type(list) ~= "table" then return best.slug, best.floor end
+        local zIn = math.abs(z - rule.zMid) <= rule.zTol
+        if best.floor == rule.upper and not zIn then
+            local best2, bd2
+            for i = 1, #list do
+                local s = list[i]
+                if s.slug == best.slug and (s.floor == rule.lower or s.floor == rule.prison)
+                    and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                    local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                    local dd = dx * dx + dy * dy + dz * dz
+                    if not bd2 or dd < bd2 then bd2 = dd; best2 = s end
+                end
+            end
+            if best2 then return best2.slug, best2.floor end
+            return best.slug, rule.lower
+        end
+        if not (best.floor == rule.lower or best.floor == rule.upper) then return best.slug, best.floor end
+        local dl, du
+        for i = 1, #list do
+            local s = list[i]
+            if s.slug == best.slug and type(s.x) == "number" and type(s.y) == "number" then
+                local dx, dy = x - s.x, y - s.y
+                local d = math.sqrt(dx * dx + dy * dy)
+                if s.floor == rule.lower then
+                    if not dl or d < dl then dl = d end
+                elseif s.floor == rule.upper then
+                    if not du or d < du then du = d end
+                end
+            end
+        end
+        if zIn and dl and du and dl <= rule.xyR and du <= rule.xyR then return best.slug, rule.upper end
+        return best.slug, best.floor
+    end
+    function ns.DMZones_Add()
+        local x, y, z = curXYZ()
+        local iid, dbv = curInstID(), ddb()
+        if not (x and z and iid and dbv) then return false, "需要副本内且定位器在运行(/dfpos on)" end
+        if not (MW and MW.curId) then return false, "当前没有打开的地图" end
+        local floor = (M.FloorNumAt and M.FloorNumAt(MW.curId, MW.curLayer or 1)) or (MW.curLayer or 1)
+        dbv.mapZones = dbv.mapZones or {}
+        dbv.mapZones[iid] = dbv.mapZones[iid] or {}
+        local list = dbv.mapZones[iid]
+        local nearOther
+        for i = 1, #list do
+            local s = list[i]
+            if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                local d = math.sqrt(dx * dx + dy * dy + dz * dz)
+                if s.slug == MW.curId and s.floor == floor then
+                    if d <= 4 then
+                        s.x, s.y, s.z = x, y, z
+                        return true, "刷新 " .. tostring(MW.curId) .. "层" .. tostring(floor) .. " 同点"
+                    end
+                else
+                    if not nearOther or d < nearOther.d then nearOther = { d = d, s = s } end
+                end
+            end
+        end
+        list[#list + 1] = { x = x, y = y, z = z, slug = MW.curId, floor = floor }
+        local cnt = 0
+        for i = 1, #list do if list[i].slug == MW.curId and list[i].floor == floor then cnt = cnt + 1 end end
+        local msg = "已记录 " .. tostring(MW.curId) .. "层" .. tostring(floor) .. " (" .. string.format("%.0f,%.0f,%.0f", x, y, z) .. ") 该层共" .. cnt .. "点"
+        if nearOther and nearOther.d < 30 then
+            msg = msg .. string.format("  ⚠离%s层%s仅%.0f码,确认不是同一地点", (tostring(nearOther.s.slug):gsub("dire_maul_", "")), tostring(nearOther.s.floor), nearOther.d)
+        end
+        return true, msg
+    end
+    function ns.DMZones_Info()
+        local x, y, z = curXYZ()
+        local iid = curInstID()
+        local dbv2 = ddb()
+        local list2 = dbv2 and dbv2.mapZones and dbv2.mapZones[iid]
+        local tot = (type(list2) == "table") and #list2 or 0
+        local out = "instID=" .. tostring(iid) .. " 样本=" .. tot .. " pos=" .. tostring(x) .. "," .. tostring(y) .. "," .. tostring(z) .. " 当前=" .. tostring(MW and MW.curId) .. "层" .. tostring(MW and MW.curLayer) .. " 自动=" .. ((MW and MW.dmOff) and "暂停" or "开")
+        if x and iid then
+            local best, bd = nearest(iid, x, y, z)
+            if best then out = out .. " | 最近样本→" .. tostring(best.slug) .. "层" .. tostring(best.floor) .. " 距离" .. string.format("%.1f", bd) end
+        else
+            out = out .. " | 定位未就绪(/dfpos on)"
+        end
+        return out
+    end
+    function ns.DMCoordActive()
+        if MW.dmOff then return false end
+        local iid = curInstID()
+        local dbv = ddb()
+        local list = dbv and dbv.mapZones and dbv.mapZones[iid]
+        return type(list) == "table" and #list > 0
+    end
+    local function go(slug, layer)
+        if not (slug and layer) then return end
+        if win and win:IsShown() then
+            if MW.curId ~= slug then MW.Open(slug, layer) else MW.Retarget(slug, layer) end
+        else
+            MW.Retarget(slug, layer)
+        end
+    end
+    local drv = CreateFrame("Frame")
+    local acc = 0
+    local lastKey, lastIid
+    local pendKey, pendN = nil, 0
+    drv:SetScript("OnUpdate", function(_, el)
+        acc = acc + (el or 0)
+        if acc < 0.5 then return end
+        acc = 0
+        if MW.dmOff then return end
+        if type(IsInInstance) ~= "function" or not IsInInstance() then
+            lastKey, lastIid, pendKey, pendN = nil, nil, nil, 0
+            return
+        end
+        if not ((win and win:IsShown()) or (mini and mini:IsShown())) then
+            lastKey, pendKey, pendN = nil, nil, 0
+            return
+        end
+        local iid = curInstID()
+        local dbv = ddb()
+        local x, y, z = curXYZ()
+        if not z then return end
+        if MW.holdT and GetTime() < MW.holdT then return end
+        local zl = MW.curId and DM_ZLADDER[MW.curId]
+        if zl then
+            local skipLadder = false
+            local wlist = dbv and dbv.mapZones and dbv.mapZones[iid]
+            if type(wlist) == "table" then
+                local dSelf, dOther
+                for wi = 1, #wlist do
+                    local s = wlist[wi]
+                    if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                        local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                        local dd = dx * dx + dy * dy + dz * dz
+                        if s.slug == MW.curId then
+                            if not dSelf or dd < dSelf then dSelf = dd end
+                        else
+                            if not dOther or dd < dOther then dOther = dd end
+                        end
+                    end
+                end
+                if dSelf and dOther and math.sqrt(dOther) < math.sqrt(dSelf) - 12 then skipLadder = true end
+            end
+            local tf
+            if not skipLadder then
+                local ent = DM_ZENTRANCE and DM_ZENTRANCE[MW.curId]
+                if ent and type(wlist) == "table" then
+                    local nf, nd
+                    for wi = 1, #wlist do
+                        local s = wlist[wi]
+                        if s.slug == MW.curId and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                            local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                            local dd = dx * dx + dy * dy + dz * dz
+                            if not nd or dd < nd then nd = dd; nf = s.floor end
+                        end
+                    end
+                    if nf == ent.floor then tf = ent.floor end
+                end
+                if not tf then
+                    for i = 1, #zl do
+                        if z >= zl[i].minZ then tf = zl[i].floor; break end
+                    end
+                end
+            end
+            if tf and tf ~= 9 then
+                local curFn = M.FloorNumAt and MW.curLayer and M.FloorNumAt(MW.curId, MW.curLayer)
+                if curFn and curFn ~= tf then
+                    local bf = (tf > curFn) and tf or curFn
+                    local bz
+                    for i = 1, #zl do
+                        if zl[i].floor == bf then bz = zl[i].minZ; break end
+                    end
+                    if bz and math.abs(z - bz) < 4 then
+                        local nf, nd, ndCur
+                        if type(wlist) == "table" then
+                            for i = 1, #wlist do
+                                local s = wlist[i]
+                                if s.slug == MW.curId and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                                    local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                                    local dd = math.sqrt(dx * dx + dy * dy + dz * dz)
+                                    if not nd or dd < nd then nd = dd; nf = s.floor end
+                                    if s.floor == curFn and (not ndCur or dd < ndCur) then ndCur = dd end
+                                end
+                            end
+                        end
+                        if not (nf == tf and nd and ndCur and nd < ndCur - 6) then tf = curFn end
+                    end
+                end
+            end
+            if tf then
+                local layer = floorLayer(MW.curId, tf)
+                if layer then
+                    local key = tostring(MW.curId) .. "#ZL" .. tostring(tf)
+                    if iid ~= lastIid then lastKey, lastIid, pendKey, pendN = nil, iid, nil, 0 end
+                    local shown = (win and win:IsShown()) or (mini and mini:IsShown())
+                    if lastKey == nil then
+                        lastKey = key; pendKey, pendN = nil, 0
+                        if (MW.curLayer or 1) ~= layer and shown then
+                            go(MW.curId, layer)
+                        end
+                        return
+                    end
+                    if key == lastKey then
+                        if (MW.curLayer or 1) ~= layer and shown then
+                            go(MW.curId, layer)
+                        end
+                        pendKey, pendN = nil, 0; return
+                    end
+                    if pendKey == key then pendN = pendN + 1 else pendKey, pendN = key, 1 end
+                    if pendN < 3 then return end
+                    lastKey = key; pendKey, pendN = nil, 0
+                    if shown then
+                        go(MW.curId, layer)
+                    end
+                    return
+                end
+            end
+        end
+        local zr = MW.curId and DM_ZFLOOR[MW.curId]
+        if zr then
+            local target
+            if sewerSubzone() then
+                target = zr.low
+            else
+                local st = (type(GetSubZoneText) == "function" and GetSubZoneText()) or ""
+                if st ~= "" and z >= (zr.deep or 82) then
+                    target = zr.high
+                elseif z < zr.z then
+                    target = zr.low
+                else
+                    target = zr.high
+                end
+            end
+            local key = tostring(MW.curId) .. "#Z" .. tostring(target)
+            if iid ~= lastIid then lastKey, lastIid, pendKey, pendN = nil, iid, nil, 0 end
+            if lastKey == nil then
+                lastKey = key; pendKey, pendN = nil, 0
+                if (MW.curLayer or 1) ~= target and ((win and win:IsShown()) or (mini and mini:IsShown())) then
+                    go(MW.curId, target)
+                end
+                return
+            end
+            if key == lastKey then pendKey, pendN = nil, 0; return end
+            if pendKey == key then pendN = pendN + 1 else pendKey, pendN = key, 1 end
+            if pendN < 3 then return end
+            lastKey = key; pendKey, pendN = nil, 0
+            if (win and win:IsShown()) or (mini and mini:IsShown()) then
+                go(MW.curId, target)
+            end
+            return
+        end
+        local list = dbv and dbv.mapZones and dbv.mapZones[iid]
+        if type(list) ~= "table" or #list == 0 then return end
+        local best, bd = nearest(iid, x, y, z)
+        if not best or (bd or 1e9) > 800 then return end
+        if MW.curId and best.slug ~= MW.curId then
+            local dCur2, b2, b2d2
+            for i = 1, #list do
+                local s = list[i]
+                if s.slug == MW.curId and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                    local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                    local dd = dx * dx + dy * dy + dz * dz
+                    if not dCur2 or dd < dCur2 then dCur2 = dd end
+                    if not b2d2 or dd < b2d2 then b2d2 = dd; b2 = s end
+                end
+            end
+            if b2 and dCur2 and (bd or 1e18) >= math.sqrt(dCur2) - 12 then
+                best, bd = b2, math.sqrt(b2d2)
+            end
+        end
+        local tslug, tfloor = resolveFloor(iid, x, y, z, best)
+        tslug = tslug or best.slug
+        tfloor = tfloor or best.floor
+        local key = tostring(tslug) .. "#" .. tostring(tfloor)
+        if iid ~= lastIid then lastKey, lastIid, pendKey, pendN = nil, iid, nil, 0 end
+        if lastKey == nil then
+            lastKey = key; pendKey, pendN = nil, 0
+            local lay0 = floorLayer(tslug, tfloor)
+            if lay0 and ((win and win:IsShown()) or (mini and mini:IsShown())) then
+                if not (MW.curId == tslug and (MW.curLayer or 1) == lay0) then
+                    go(tslug, lay0)
+                end
+            end
+            return
+        end
+        if key == lastKey then
+            pendKey, pendN = nil, 0
+            if MW.curId ~= tslug then
+                local layK = floorLayer(tslug, tfloor)
+                if layK and ((win and win:IsShown()) or (mini and mini:IsShown())) then
+                    go(tslug, layK)
+                end
+            end
+            return
+        end
+        if pendKey == key then pendN = pendN + 1 else pendKey, pendN = key, 1 end
+        if pendN < 3 then return end
+        local forced = (tfloor ~= best.floor) or (tslug ~= best.slug)
+        local wingChange = (MW.curId ~= nil) and (tslug ~= MW.curId)
+        local curDist
+        if MW.curId and MW.curLayer and M.FloorNumAt then
+            local cf = M.FloorNumAt(MW.curId, MW.curLayer)
+            if cf then
+                local cd
+                for i = 1, #list do
+                    local s = list[i]
+                    if s.slug == MW.curId and s.floor == cf and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                        local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                        local dd = dx * dx + dy * dy + dz * dz
+                        if not cd or dd < cd then cd = dd end
+                    end
+                end
+                if cd then curDist = math.sqrt(cd) end
+            end
+        end
+        if not forced then
+            if wingChange then
+                if (bd or 1e9) > 400 then return end
+            else
+                if curDist and (bd or 1e9) > curDist - 8 then return end
+                if (bd or 1e9) > 65 then return end
+            end
+        end
+        local layer = floorLayer(tslug, tfloor)
+        if not layer then return end
+        lastKey = key
+        pendKey, pendN = nil, 0
+        if (win and win:IsShown()) or (mini and mini:IsShown()) then
+            go(tslug, layer)
+        end
+    end)
+    SLASH_DFDM1 = "/dfdm"
+    SlashCmdList["DFDM"] = function(msg)
+        msg = (msg or ""):lower():gsub("%s+", "")
+        if msg == "add" then
+            local ok, info = ns.DMZones_Add()
+            print("|cff46bf72[DF]|r " .. tostring(info))
+        elseif msg == "clear" then
+            local dbv, iid = ddb(), curInstID()
+            if dbv and dbv.mapZones and iid then dbv.mapZones[iid] = nil end
+            print(L["|cff46bf72[DF]|r 已清除本副本坐标点"])
+        elseif msg == "undo" then
+            local dbv, iid = ddb(), curInstID()
+            local list = dbv and dbv.mapZones and dbv.mapZones[iid]
+            if type(list) ~= "table" or #list == 0 then
+                print(L["|cff46bf72[DF]|r 没有可撤销的点"])
+            else
+                local last = table.remove(list, #list)
+                print(string.format(L["|cff46bf72[DF]|r 已删除最后一点 %s层%s (%.0f,%.0f,%.0f) 剩%d点"], (tostring(last.slug):gsub("dire_maul_", "")), tostring(last.floor), last.x or 0, last.y or 0, last.z or 0, #list))
+            end
+        elseif msg == "on" then
+            MW.dmOff = nil
+            MW.subFollow = true
+            print(L["|cff46bf72[DF]|r 已开启坐标自动跟随"])
+        elseif msg == "off" then
+            MW.dmOff = true
+            print(L["|cff46bf72[DF]|r 已暂停坐标自动跟随"])
+        else
+            print("|cff46bf72[DF]|r " .. ns.DMZones_Info())
+            print(L["  /dfdm add 记录   /dfdm undo 删最后一点   /dfdm clear 清除本副本"])
+        end
+    end
+end
+__DMCoord()
+
+local dfProbe = CreateFrame("Frame")
+dfProbe.t = 0
+dfProbe:SetScript("OnUpdate", function(self, el)
+    self.t = self.t + el
+    if self.t < 0.15 then return end
+    self.t = 0
+    local MWm = ns.MapWindowModule
+    if not MWm then return end
+    local id, lay = MWm.curId, MWm.curLayer
+    local oldId, oldLay = self.sId, self.sLay
+    if oldId == id and oldLay == lay then return end
+    self.sId, self.sLay = id, lay
+    if not MWm.probe then return end
+    if oldId == nil then return end
+    local instID
+    local okI, a1, a2, a3, a4, a5, a6, a7, a8 = pcall(GetInstanceInfo)
+    if okI then instID = tonumber(a8) end
+    local sub = (type(GetSubZoneText) == "function" and GetSubZoneText()) or ""
+    local mmz = (type(GetMinimapZoneText) == "function" and GetMinimapZoneText()) or ""
+    local info = ""
+    local DN = ns.PathLocator
+    if DN and DN.IsRunning and DN.IsRunning() then
+        local x, y, z = DN.Get()
+        if type(x) == "number" then
+            local parts = {}
+            parts[#parts + 1] = string.format("pos=%.0f,%.0f,%.0f", x, y, z)
+            local db = rawget(_G, "DungeonsForeverDB")
+            local list = db and db.mapZones and instID and db.mapZones[instID]
+            if type(list) == "table" then
+                local per = {}
+                for i = 1, #list do
+                    local s = list[i]
+                    if type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                        local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                        local dd = math.sqrt(dx * dx + dy * dy + dz * dz)
+                        local pa = per[s.slug]
+                        if not pa or dd < pa then per[s.slug] = dd end
+                    end
+                end
+                local ks = {}
+                for k in pairs(per) do ks[#ks + 1] = k end
+                table.sort(ks)
+                local w = {}
+                for _, k in ipairs(ks) do w[#w + 1] = string.format("%s:%.0f", (tostring(k):gsub("_blackrock_spire", "")), per[k]) end
+                parts[#parts + 1] = "翼[" .. table.concat(w, " ") .. "]"
+                if id then
+                    local fp = {}
+                    for i = 1, #list do
+                        local s = list[i]
+                        if s.slug == id and type(s.x) == "number" and type(s.y) == "number" and type(s.z) == "number" then
+                            local dx, dy, dz = x - s.x, y - s.y, z - s.z
+                            local dd = math.sqrt(dx * dx + dy * dy + dz * dz)
+                            local fl = s.floor
+                            if not fp[fl] or dd < fp[fl] then fp[fl] = dd end
+                        end
+                    end
+                    local fa = {}
+                    for fl, dd in pairs(fp) do fa[#fa + 1] = { fl = fl, d = dd } end
+                    table.sort(fa, function(p, q) return p.d < q.d end)
+                    local t = {}
+                    for i = 1, math.min(3, #fa) do t[#t + 1] = string.format("层%s@%.0f", tostring(fa[i].fl), fa[i].d) end
+                    parts[#parts + 1] = "本层最近[" .. table.concat(t, " ") .. "]"
+                end
+            end
+            info = table.concat(parts, " | ")
+        end
+    end
+    local sOld = (tostring(oldId):gsub("_blackrock_spire", ""))
+    local sNew = (tostring(id):gsub("_blackrock_spire", ""))
+    print(string.format("[DF探针] 切图 %s(层%s)->%s(层%s) | sub=%s/%s | %s",
+        sOld, tostring(oldLay), sNew, tostring(lay), tostring(sub), tostring(mmz), info))
+end)
+SLASH_DFPROBE1 = "/dfprobe"
+SlashCmdList["DFPROBE"] = function(msg)
+    local MWm = ns.MapWindowModule
+    if not MWm then return end
+    msg = (msg or ""):lower():gsub("%s+", "")
+    if msg == "on" then
+        MWm.probe = true
+        print("|cff46bf72[DF]|r 切图探针已开（每次切图打印判据）")
+    elseif msg == "off" then
+        MWm.probe = false
+        print("|cff46bf72[DF]|r 切图探针已关")
+    else
+        print("|cff46bf72[DF]|r 切图探针：" .. (MWm.probe and "开" or "关") .. "   /dfprobe on | off")
+    end
+end
+
+MW.holdSec = 30
+MW.holdT = nil
+function MW.StartManualHold()
+    MW.holdT = GetTime() + (MW.holdSec or 30)
+end
+
+local __holdBars = {}
+local function __holdStage(frame)
+    if frame and frame == _G.DungeonsForeverMapWindow and MW.winStage then return MW.winStage end
+    if frame and frame == _G.DungeonsForeverMapMini and MW.miniStage then return MW.miniStage end
+    return frame
+end
+local function __buildHoldBar(frame)
+    if not frame then return end
+    if __holdBars[frame] then return __holdBars[frame] end
+    local bg = CreateFrame("Frame", nil, frame, "BackdropTemplate")
+    bg:SetHeight(30)
+    bg:SetFrameStrata("DIALOG")
+    bg:SetFrameLevel((frame:GetFrameLevel() or 0) + 30)
+    bg:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+    bg:SetBackdropColor(0, 0, 0, 0.72)
+    bg:SetBackdropBorderColor(0.55, 0.45, 0.22, 0.9)
+    local bar = CreateFrame("Frame", nil, bg, "BackdropTemplate")
+    bar:SetPoint("LEFT", bg, "LEFT", 12, -7)
+    bar:SetPoint("RIGHT", bg, "RIGHT", -12, -7)
+    bar:SetHeight(7)
+    bar:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8" })
+    bar:SetBackdropColor(0, 0, 0, 0.55)
+    local fill = bar:CreateTexture(nil, "ARTWORK")
+    fill:SetTexture("Interface\\Buttons\\WHITE8X8")
+    fill:SetVertexColor(0.30, 0.80, 0.47, 1)
+    fill:SetPoint("LEFT", bar, "LEFT", 1, 0)
+    fill:SetHeight(5)
+    fill:SetWidth(1)
+    local txt = bg:CreateFontString(nil, "OVERLAY")
+    txt:SetFont(ns.FONT or "Fonts\\FRIZQT__.TTF", 12, "OUTLINE")
+    txt:SetPoint("TOP", bg, "TOP", 0, -5)
+    txt:SetTextColor(1, 0.87, 0.5)
+    bg:Hide()
+    __holdBars[frame] = { bg = bg, bar = bar, fill = fill, txt = txt }
+    return __holdBars[frame]
+end
+
+local __holdDrv = CreateFrame("Frame")
+__holdDrv:SetScript("OnUpdate", function(self, el)
+    self.t = (self.t or 0) + el
+    if self.t < 0.05 then return end
+    self.t = 0
+    local now = GetTime()
+    local holding = MW.holdT and now < MW.holdT
+    local dur = MW.holdSec or 30
+    local frames = { _G.DungeonsForeverMapWindow, _G.DungeonsForeverMapMini }
+    for i = 1, #frames do
+        local fr = frames[i]
+        if fr then
+            local hb = __holdBars[fr]
+            if holding and fr:IsShown() then
+                if not hb then hb = __buildHoldBar(fr) end
+                if hb then
+                    local st = __holdStage(fr)
+                    local fl, fb = fr:GetLeft(), fr:GetBottom()
+                    local sl, sr, sb = st:GetLeft(), st:GetRight(), st:GetBottom()
+                    if fl and fb and sl and sr and sb then
+                        local mapW = sr - sl
+                        local bw = math.max(150, mapW * 0.72)
+                        local cx = (sl + sr) / 2 - fl
+                        local yb = sb - fb + 12
+                        hb.bg:ClearAllPoints()
+                        hb.bg:SetPoint("BOTTOM", fr, "BOTTOMLEFT", cx, yb)
+                        hb.bg:SetWidth(bw)
+                    end
+                    local remain = MW.holdT - now
+                    local frac = remain / dur
+                    if frac < 0 then frac = 0 elseif frac > 1 then frac = 1 end
+                    local trackW = (hb.bar:GetWidth() or 200) - 2
+                    hb.fill:SetWidth(math.max(1, trackW * frac))
+                    hb.txt:SetText(string.format(L["手动浏览中 · %d 秒后回到你所在地图"], math.ceil(remain)))
+                    hb.bg:Show()
+                end
+            elseif hb then
+                hb.bg:Hide()
+            end
+        end
+    end
+    if not holding then MW.holdT = nil end
+end)
